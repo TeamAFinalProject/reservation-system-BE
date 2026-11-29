@@ -69,6 +69,10 @@ public class ActiveMemberSessions {
         redis.execute(RELEASE, List.of(activeKey(memberId), pendingKey(memberId)), sessionId);
     }
 
+    public void revokeAll(long memberId) {
+        redis.delete(List.of(activeKey(memberId), pendingKey(memberId)));
+    }
+    
     private static String activeKey(long memberId) {
         return "asbg:auth:active:{" + memberId + "}";
     }

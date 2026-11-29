@@ -11,6 +11,7 @@ import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpSession;
+import jakarta.validation.constraints.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -26,6 +27,9 @@ import org.springframework.web.bind.annotation.RestController;
 public class QueueController {
 
     private static final String BROWSER_ID_HEADER = "X-Browser-Id";
+    private static final String UUID_PATTERN =
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+
     private final QueueService queue;
 
     @PostMapping
@@ -41,7 +45,7 @@ public class QueueController {
     @ApiResponse(responseCode = "503", description = "COMMON_503 저장소 이용 불가")
     public BaseResponse<QueueStatusResponse> enter(
             @AuthenticationPrincipal MemberPrincipal principal,
-            @RequestHeader(BROWSER_ID_HEADER) String browserId,
+            @RequestHeader(BROWSER_ID_HEADER) @Pattern(regexp = UUID_PATTERN) String browserId,
             HttpSession session
     ) {
         return BaseResponse.success(queue.enter(principal.memberId(), session.getId(), browserId));

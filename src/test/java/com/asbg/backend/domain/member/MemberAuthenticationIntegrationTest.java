@@ -372,6 +372,24 @@ class MemberAuthenticationIntegrationTest {
     }
 
     @Test
+    void withdrawalRevokesLoginWaitingForConfirmation() throws Exception {
+        String username = register();
+        var browser = new Browser();
+        var login = browser.write("POST", LOGIN, credentials(username, PASSWORD));
+        expect(login, 200, "COMMON_SUCCESS");
+        long memberId = body(login).path("data").path("memberId").asLong();
+        // 다른 브라우저의 로그인이 커밋되고 확정만 남은 상태를 재현
+        String delayedSessionId = "delayed-login";
+        assertThat(activeSessions.claim(memberId, delayedSessionId)).isTrue();
+
+        expectEmpty(browser.write("DELETE", WITHDRAW, password(PASSWORD)));
+
+        assertThat(redis.hasKey(pendingKey(memberId))).isFalse();
+        assertThat(activeSessions.confirm(memberId, delayedSessionId).confirmed()).isFalse();
+        assertThat(redis.hasKey(activeKey(memberId))).isFalse();
+    }
+
+    @Test
     void revokesAuthenticationOnForeignKeyConflictAndAllowsLoginAgain() throws Exception {
         String username = register();
         long memberId = members.findByUsername(username).orElseThrow().getMemberId();

@@ -153,6 +153,7 @@ public class MemberSessionService {
         memberService.verifyWithdrawalPassword(principal.memberId(), password);
         // Revoking first prevents a deleted member from keeping usable credentials. If deletion fails, log in again.
         logout(principal, request, response);
+        activeSessions.revokeAll(principal.memberId());
         memberService.delete(principal.memberId());
     }
 
