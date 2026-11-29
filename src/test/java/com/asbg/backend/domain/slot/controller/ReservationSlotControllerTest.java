@@ -6,10 +6,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -26,6 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@Import(ReservationSlotControllerTest.FixedClockConfig.class)
 class ReservationSlotControllerTest {
     private static final String ADMISSION_TOKEN_HEADER = "X-Admission-Token";
     private static final String ADMISSION_TOKEN = "test-admission-token";
@@ -37,8 +43,21 @@ class ReservationSlotControllerTest {
     @Autowired
     private ReservationSlotRepository slots;
 
-    // 서비스와 같은 기준(한국 시간)으로 날짜를 만듭니다.
-    private final LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+    // 테스트에서는 "지금"을 2026-12-01 15:00(한국 시간)으로 고정합니다.
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    private static final LocalDate today = LocalDate.of(2026, 12, 1);
+    private static final LocalDateTime NOW = today.atTime(15, 0);
+
+    // 운영용 시계(ClockConfig) 대신 멈춘 시계를 꽂습니다.
+    @TestConfiguration
+    static class FixedClockConfig {
+        @Bean
+        @Primary
+        Clock fixedClock() {
+            return Clock.fixed(NOW.atZone(SEOUL).toInstant(), SEOUL);
+        }
+    }
+
     private final LocalDate yesterday = today.minusDays(1);
     private final LocalDate tomorrow = today.plusDays(1);
     private final LocalDate dayAfterTomorrow = today.plusDays(2);
@@ -49,6 +68,9 @@ class ReservationSlotControllerTest {
         slots.saveAll(List.of(
                 // 어제: 지난 날짜라 날짜 목록에서 빠져야 함
                 slot(yesterday, 11, true),
+                // 오늘: 둘 다 15시 전에 이미 시작해서 날짜 목록에서 빠져야 함
+                slot(today, 10, true),
+                slot(today, 14, true),
                 // 내일: 하나는 마감, 하나는 가능 → 날짜는 예약 가능
                 slot(tomorrow, 12, true),
                 slot(tomorrow, 11, false),
@@ -99,6 +121,19 @@ class ReservationSlotControllerTest {
                         .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.slots", hasSize(2)));
+    }
+
+    @Test
+    void marksAlreadyStartedSlotsAsUnavailable() throws Exception {
+        // DB에는 둘 다 예약 가능(true)이지만, 지금(15시)보다 먼저 시작해서 마감으로 보여야 함
+        mvc.perform(get("/api/slots/")
+                        .param("date", today.toString())
+                        .with(user("test-member"))
+                        .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.slots", hasSize(2)))
+                .andExpect(jsonPath("$.data.slots[0].isAvailable").value(false))
+                .andExpect(jsonPath("$.data.slots[1].isAvailable").value(false));
     }
 
     @Test
