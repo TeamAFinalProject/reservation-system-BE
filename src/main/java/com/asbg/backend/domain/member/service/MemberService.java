@@ -6,6 +6,7 @@ import com.asbg.backend.domain.member.dto.response.MemberResponse;
 import com.asbg.backend.domain.member.repository.MemberRepository;
 import com.asbg.backend.global.exception.BusinessException;
 import com.asbg.backend.global.exception.ErrorCode;
+import com.asbg.backend.global.exception.InvalidInputFieldException;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -26,6 +27,9 @@ public class MemberService {
     }
 
     public MemberResponse register(String username, String password) {
+        if (password == null || password.length() < 8) {
+            throw new InvalidInputFieldException("password");
+        }
         String normalized = Member.normalizeUsername(username);
         if (members.existsByUsername(normalized)) {
             throw new BusinessException(MemberErrorCode.DUPLICATE_USERNAME);

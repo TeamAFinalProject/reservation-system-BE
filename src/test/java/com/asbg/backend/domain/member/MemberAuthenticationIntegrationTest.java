@@ -22,6 +22,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.session.Session;
 import org.springframework.session.SessionRepository;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -47,6 +48,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -97,7 +99,7 @@ class MemberAuthenticationIntegrationTest {
     @Autowired
     private StringRedisTemplate redis;
 
-    @Autowired
+    @MockitoSpyBean
     private SessionRepository<?> sessions;
 
     @MockitoSpyBean
@@ -131,12 +133,28 @@ class MemberAuthenticationIntegrationTest {
     @Test
     void validatesCredentialsWithoutLeakingInputs() throws Exception {
         var browser = new Browser();
-        for (String payload : new String[]{"{}", credentials("a!", PASSWORD), credentials(username(), "short"),
+        for (String payload : new String[]{"{}", credentials("a!", PASSWORD),
                 credentials(username(), "가".repeat(25))}) {
             expect(browser.write("POST", REGISTER, payload), 400, "COMMON_400");
         }
         expect(browser.write("POST", REGISTER, "{"), 400, "COMMON_400_BODY");
         expect(browser.write("POST", REGISTER, credentials(username(), "가".repeat(24))), 201, "COMMON_SUCCESS");
+        var shortPassword = browser.write("POST", REGISTER, credentials(username(), "short"));
+        expect(shortPassword, 400, "COMMON_400");
+        assertThat(body(shortPassword).path("data").path("errors").get(0).path("field").asString())
+                .isEqualTo("password");
+    }
+
+    @Test
+    void verifiesExistingPasswordsIndependentlyOfTheRegistrationPolicy() throws Exception {
+        String username = username();
+        String legacyPassword = "legacy";
+        members.saveAndFlush(new Member(username, passwords.encode(legacyPassword)));
+
+        var browser = new Browser();
+        expect(browser.write("POST", LOGIN, credentials(username, legacyPassword)), 200, "COMMON_SUCCESS");
+        expectEmpty(browser.write("DELETE", WITHDRAW, password(legacyPassword)));
+        assertThat(members.findByUsername(username)).isEmpty();
     }
 
     @Test
@@ -449,18 +467,21 @@ class MemberAuthenticationIntegrationTest {
     }
 
     @Test
-    void expiresUnconfirmedClaimWhenStoreFailurePreventsRelease() throws Exception {
+    void expiresUnconfirmedClaimWhenFinalSaveAndReleaseFail() throws Exception {
         String username = register();
         long memberId = members.findByUsername(username).orElseThrow().getMemberId();
         String activeKey = "asbg:auth:active:" + memberId;
         var failedSessionId = new AtomicReference<String>();
         doAnswer(invocation -> {
-            if (failedSessionId.get() == null) {
-                failedSessionId.set(invocation.getArgument(1, HttpServletRequest.class).getSession().getId());
-                throw new RedisConnectionFailureException("test save outage");
+            Session session = invocation.getArgument(0);
+            if (session.getAttribute(SPRING_SECURITY_CONTEXT_KEY) != null && failedSessionId.get() == null) {
+                failedSessionId.set(session.getId());
+            }
+            if (session.getId().equals(failedSessionId.get())) {
+                throw new RedisConnectionFailureException("test final save outage");
             }
             return invocation.callRealMethod();
-        }).when(contextRepository).saveContext(any(), any(), any());
+        }).when(sessions).save(any());
         doThrow(new RedisConnectionFailureException("test release outage"))
                 .when(activeSessions).release(eq(memberId), anyString());
 
@@ -470,6 +491,36 @@ class MemberAuthenticationIntegrationTest {
         assertThat(redis.hasKey(activeKey)).isTrue();
         assertThat(activeSessions.isActive(memberId, failedSessionId.get())).isFalse();
         await().atMost(Duration.ofSeconds(12)).until(() -> Boolean.FALSE.equals(redis.hasKey(activeKey)));
+        expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
+    }
+
+    @Test
+    void revokesLoginWhenSpringSessionFinalSaveFails() throws Exception {
+        String username = register();
+        long memberId = members.findByUsername(username).orElseThrow().getMemberId();
+        var failedSessionId = new AtomicReference<String>();
+        var failSave = new AtomicBoolean(true);
+        var browser = new Browser();
+        String token = browser.csrf();
+        doAnswer(invocation -> {
+            Session session = invocation.getArgument(0);
+            if (failSave.get() && session.getAttribute(SPRING_SECURITY_CONTEXT_KEY) != null) {
+                failedSessionId.set(session.getId());
+                assertThat(activeSessions.isActive(memberId, session.getId())).isFalse();
+                throw new RedisConnectionFailureException("test final save outage");
+            }
+            return invocation.callRealMethod();
+        }).when(sessions).save(any());
+
+        var failure = browser.send("POST", LOGIN, credentials(username, PASSWORD), token, ORIGIN);
+        expect(failure, 503, "COMMON_503");
+        assertThat(failure.headers().firstValue("Set-Cookie")).isEmpty();
+        assertThat(failure.headers().firstValue("Access-Control-Allow-Origin")).contains(ORIGIN);
+        assertThat(failedSessionId.get()).isNotNull();
+        assertThat(sessions.findById(failedSessionId.get())).isNull();
+        assertThat(redis.hasKey("asbg:auth:active:" + memberId)).isFalse();
+
+        failSave.set(false);
         expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
     }
 

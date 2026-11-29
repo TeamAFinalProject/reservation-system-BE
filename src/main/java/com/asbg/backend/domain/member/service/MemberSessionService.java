@@ -86,15 +86,9 @@ public class MemberSessionService {
                     new TransactionSynchronization() {
                         @Override
                         public void afterCommit() {
-                            try {
-                                if (!activeSessions.confirm(identity.memberId(), sessionId)) {
-                                    throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
-                                }
-                                SecurityContextHolder.setContext(context);
-                            } catch (RuntimeException exception) {
-                                revokeFailedLogin(identity.memberId(), sessionId, request, exception);
-                                throw exception;
-                            }
+                            SessionStoreConfig.completeLoginAfterSessionSave(request,
+                                    () -> activeSessions.confirm(identity.memberId(), sessionId),
+                                    () -> revokeFailedLogin(identity.memberId(), sessionId, request));
                         }
 
                         @Override

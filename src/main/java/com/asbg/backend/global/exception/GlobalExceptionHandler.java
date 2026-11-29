@@ -48,6 +48,11 @@ public class GlobalExceptionHandler {
         return validationFailure(errors);
     }
 
+    @ExceptionHandler(InvalidInputFieldException.class)
+    public ResponseEntity<BaseResponse<FieldErrorResponse>> handleInvalidInputField(InvalidInputFieldException exception) {
+        return validationFailure(List.of(fieldError(exception.field(), null)));
+    }
+
     @ExceptionHandler(HandlerMethodValidationException.class)
     public ResponseEntity<? extends BaseResponse<?>> handleMethodValidation(HandlerMethodValidationException exception) {
         if (exception.isForReturnValue()) {

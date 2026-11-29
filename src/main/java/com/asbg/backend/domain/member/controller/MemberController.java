@@ -39,7 +39,7 @@ public class MemberController {
     }
 
     @PostMapping
-    @Operation(summary = "회원가입", description = "CSRF 헤더가 필요하며 가입 후 로그인은 별도로 요청합니다.")
+    @Operation(summary = "회원가입", description = "비밀번호는 8자 이상이어야 합니다. CSRF 헤더가 필요하며 가입 후 로그인은 별도로 요청합니다.")
     @ApiResponse(responseCode = "201", description = "회원가입 성공", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", ref = "#/components/responses/InvalidInput")
     @Parameter(name = "X-CSRF-TOKEN", in = ParameterIn.HEADER, required = true, description = "CSRF 토큰")
