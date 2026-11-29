@@ -67,7 +67,7 @@ public class MemberSessionService {
             if (principal.memberId() != identity.memberId()) {
                 throw new BusinessException(MemberErrorCode.ACTIVE_SESSION);
             }
-            return new MemberResponse(member.getMemberId(), member.getUsername());
+            // 같은 회원의 재로그인은 새 sid 발급 -> 기존 sid 교체
         }
 
         var authenticated = UsernamePasswordAuthenticationToken.authenticated(identity, null, List.of());
@@ -87,7 +87,7 @@ public class MemberSessionService {
                         @Override
                         public void afterCommit() {
                             SessionStoreConfig.completeLoginAfterSessionSave(request,
-                                    () -> activeSessions.confirm(identity.memberId(), sessionId),
+                                    () -> activeSessions.confirm(identity.memberId(), sessionId).confirmed(),
                                     () -> revokeFailedLogin(identity.memberId(), sessionId, request));
                         }
 

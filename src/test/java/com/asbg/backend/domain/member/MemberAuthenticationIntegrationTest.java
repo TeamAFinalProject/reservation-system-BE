@@ -8,6 +8,7 @@ import com.asbg.backend.global.config.SessionStoreConfig;
 import com.asbg.backend.global.security.ActiveMemberSessions;
 import jakarta.servlet.http.HttpServletRequest;
 import org.hibernate.exception.ConstraintViolationException;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,20 +44,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.CyclicBarrier;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.security.web.context.HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY;
@@ -113,6 +108,14 @@ class MemberAuthenticationIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @BeforeEach
+    void clearValkeyState() {
+        var keys = redis.keys("asbg:*");
+        if (keys != null && !keys.isEmpty()) {
+            redis.delete(keys);
+        }
+    }
 
     @Test
     void registersNormalizedMemberAndStoresOnlyHash() throws Exception {
@@ -174,7 +177,7 @@ class MemberAuthenticationIntegrationTest {
         assertThat(responses).extracting(HttpResponse::statusCode).containsExactlyInAnyOrder(201, 409);
         var conflict = responses.stream().filter(response -> response.statusCode() == 409).findFirst().orElseThrow();
         expect(conflict, 409, "MEMBER_409_1");
-        assertThat(jdbc.queryForObject("select count(*) from member where username = ?", Long.class, username))
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM member WHERE username = ?", Long.class, username))
                 .isEqualTo(1L);
     }
 
@@ -187,7 +190,7 @@ class MemberAuthenticationIntegrationTest {
                     assertThat(constraint.getSQLState()).isEqualTo("23505");
                     assertThat(constraint.getConstraintName()).matches(
                             "uk_member_username|PUBLIC\\.UK_MEMBER_USERNAME INDEX "
-                                    + "PUBLIC\\.UK_MEMBER_USERNAME_INDEX_[0-9]+");
+                            + "PUBLIC\\.UK_MEMBER_USERNAME_INDEX_[0-9]+");
                 });
     }
 
@@ -203,7 +206,7 @@ class MemberAuthenticationIntegrationTest {
     }
 
     @Test
-    void rotatesSessionAndCsrfTokenAndReusesAnAuthenticatedSession() throws Exception {
+    void rotatesSessionAndCsrfTokenAndRotatesAgainOnRelogin() throws Exception {
         String username = register();
         var browser = new Browser();
         String token = browser.csrf();
@@ -217,7 +220,7 @@ class MemberAuthenticationIntegrationTest {
         long memberId = body(login).path("data").path("memberId").asLong();
         String sessionId = browser.sessionId();
         assertThat(redis.hasKey(SessionStoreConfig.SESSION_NAMESPACE + ":sessions:" + sessionId)).isTrue();
-        assertThat(redis.opsForValue().get("asbg:auth:active:" + memberId)).isEqualTo(sessionId);
+        assertThat(redis.opsForValue().get(activeKey(memberId))).isEqualTo(sessionId);
         var context = sessions.findById(sessionId).<org.springframework.security.core.context.SecurityContext>
                 getAttribute("SPRING_SECURITY_CONTEXT");
         assertThat(context.getAuthentication().getPrincipal()).isEqualTo(new MemberPrincipal(memberId, username));
@@ -226,36 +229,66 @@ class MemberAuthenticationIntegrationTest {
         expect(browser.send("POST", LOGOUT, null, token), 403, "COMMON_403");
         expect(browser.get(PROTECTED), 200, null);
         expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
-        assertThat(browser.sessionId()).isEqualTo(sessionId);
+
+        String rotated = browser.sessionId();
+        assertThat(rotated).isNotEqualTo(sessionId);
+        assertThat(sessions.findById(sessionId)).isNull();
+        assertThat(redis.opsForValue().get(activeKey(memberId))).isEqualTo(rotated);
+        expect(browser.get(PROTECTED), 200, null);
     }
 
     @Test
-    void deniesOtherBrowsersOnlyAfterCheckingCredentialsAndPreventsAccountSwitch() throws Exception {
+    void replacesOtherBrowserOnlyAfterCheckingCredentialsAndPreventsAccountSwitch() throws Exception {
         String username = register();
         String other = register();
         var first = new Browser();
         var second = new Browser();
-        expect(first.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
+
+        var login = first.write("POST", LOGIN, credentials(username, PASSWORD));
+        expect(login, 200, "COMMON_SUCCESS");
+
+        long memberId = body(login).path("data").path("memberId").asLong();
         expect(second.write("POST", LOGIN, credentials(username, "incorrect")), 401, "MEMBER_401_1");
-        expect(second.write("POST", LOGIN, credentials(username, PASSWORD)), 409, "MEMBER_409_2");
-        expect(first.write("POST", LOGIN, credentials(other, PASSWORD)), 409, "MEMBER_409_2");
-        expect(second.write("POST", LOGIN, credentials(other, PASSWORD)), 200, "COMMON_SUCCESS");
         expect(first.get(PROTECTED), 200, null);
+
+        expect(first.write("POST", LOGIN, credentials(other, PASSWORD)), 409, "MEMBER_409_2");
+
+        expect(second.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
+        assertThat(redis.opsForValue().get(activeKey(memberId))).isEqualTo(second.sessionId());
+
+        expect(first.get(PROTECTED), 401, "MEMBER_401_3");
+        expect(first.get(PROTECTED), 401, "COMMON_401");
+        expect(second.get(PROTECTED), 200, null);
     }
 
     @Test
-    void allowsOnlyOneConcurrentLogin() throws Exception {
+    void leavesExactlyOneActiveSessionUnderConcurrentLogin() throws Exception {
+        // given
         String username = register();
         var first = new Browser();
         var second = new Browser();
         String firstToken = first.csrf();
         String secondToken = second.csrf();
+
+        // when
         var responses = concurrently(
                 () -> first.send("POST", LOGIN, credentials(username, PASSWORD), firstToken),
                 () -> second.send("POST", LOGIN, credentials(username, PASSWORD), secondToken));
-        assertThat(responses).extracting(HttpResponse::statusCode).containsExactlyInAnyOrder(200, 409);
-        assertThat(java.util.List.of(first.get(PROTECTED).statusCode(), second.get(PROTECTED).statusCode()))
-                .containsExactlyInAnyOrder(200, 401);
+        var statuses = responses.stream().map(HttpResponse::statusCode).sorted().toList();
+
+        // then
+        // 뒤 요청의 claim이 앞 요청의 confirm보다 빠르면 409, 늦으면 교체되어 200
+        assertThat(statuses).isIn(java.util.List.of(200, 409), java.util.List.of(200, 200));
+
+        // 어느 경우든 살아 있는 세션은 하나
+        var firstStatus = first.get(PROTECTED).statusCode();
+        var secondStatus = second.get(PROTECTED).statusCode();
+        assertThat(java.util.List.of(firstStatus, secondStatus)).containsExactlyInAnyOrder(200, 401);
+
+        // active 키는 살아남은 브라우저의 sid
+        long memberId = members.findByUsername(username).orElseThrow().getMemberId();
+        var survivor = firstStatus == 200 ? first : second;
+        assertThat(redis.opsForValue().get(activeKey(memberId))).isEqualTo(survivor.sessionId());
     }
 
     @Test
@@ -269,19 +302,19 @@ class MemberAuthenticationIntegrationTest {
     }
 
     @Test
-    void expiresActiveSessionsAtAbsoluteDeadlineDespiteRepeatedLogin() throws Exception {
+    void restartsAbsoluteDeadlineOnReloginAndExpiresAtIt() throws Exception {
         String username = register();
         var browser = new Browser();
         var login = browser.write("POST", LOGIN, credentials(username, PASSWORD));
         expect(login, 200, "COMMON_SUCCESS");
         String original = browser.sessionId();
         long memberId = body(login).path("data").path("memberId").asLong();
-        String key = "asbg:auth:active:" + memberId;
+        String key = activeKey(memberId);
         long initialTtl = redis.getExpire(key, TimeUnit.MILLISECONDS);
         Thread.sleep(500);
         expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
-        assertThat(browser.sessionId()).isEqualTo(original);
-        assertThat(redis.getExpire(key, TimeUnit.MILLISECONDS)).isBetween(1L, initialTtl - 300);
+        assertThat(browser.sessionId()).isNotEqualTo(original);
+        assertThat(redis.getExpire(key, TimeUnit.MILLISECONDS)).isGreaterThan(initialTtl - 250);
 
         long deadline = System.nanoTime() + Duration.ofSeconds(12).toNanos();
         while (Boolean.TRUE.equals(redis.hasKey(key)) && System.nanoTime() < deadline) {
@@ -342,9 +375,9 @@ class MemberAuthenticationIntegrationTest {
     void revokesAuthenticationOnForeignKeyConflictAndAllowsLoginAgain() throws Exception {
         String username = register();
         long memberId = members.findByUsername(username).orElseThrow().getMemberId();
-        jdbc.execute("create table auth_test_reference (id bigint primary key references member(member_id))");
+        jdbc.execute("CREATE TABLE auth_test_reference (id bigint PRIMARY KEY REFERENCES member(member_id))");
         try {
-            jdbc.update("insert into auth_test_reference values (?)", memberId);
+            jdbc.update("INSERT INTO auth_test_reference VALUES (?)", memberId);
             var browser = new Browser();
             expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
             expect(browser.write("DELETE", WITHDRAW, password(PASSWORD)), 409, "MEMBER_409_3");
@@ -352,8 +385,36 @@ class MemberAuthenticationIntegrationTest {
             expect(browser.get(PROTECTED), 401, "COMMON_401");
             expect(new Browser().write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
         } finally {
-            jdbc.execute("drop table auth_test_reference");
+            jdbc.execute("DROP TABLE auth_test_reference");
         }
+    }
+
+    @Test
+    void keepsExistingSessionWhenReplacingLoginFails() throws Exception {
+        String username = register();
+        var first = new Browser();
+        var login = first.write("POST", LOGIN, credentials(username, PASSWORD));
+        expect(login, 200, "COMMON_SUCCESS");
+        long memberId = body(login).path("data").path("memberId").asLong();
+        String firstSessionId = first.sessionId();
+
+        var failSave = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            Session session = invocation.getArgument(0);
+            if (failSave.get() && session.getAttribute(SPRING_SECURITY_CONTEXT_KEY) != null
+                && !session.getId().equals(firstSessionId)) {
+                throw new RedisConnectionFailureException("test replacing login outage");
+            }
+            return invocation.callRealMethod();
+        }).when(sessions).save(any());
+
+        var second = new Browser();
+        expect(second.write("POST", LOGIN, credentials(username, PASSWORD)), 503, "COMMON_503");
+        failSave.set(false);
+
+        assertThat(redis.opsForValue().get(activeKey(memberId))).isEqualTo(firstSessionId); // active는 그대로
+        assertThat(redis.hasKey(pendingKey(memberId))).isFalse(); // pending은 정리됨
+        expect(first.get(PROTECTED), 200, null); // 기존 브라우저는 계속 쓸 수 있어야
     }
 
     @Test
@@ -386,7 +447,7 @@ class MemberAuthenticationIntegrationTest {
             var withdrawal = executor.submit(() -> first.send("DELETE", WITHDRAW, password(PASSWORD), firstToken));
             try {
                 assertThat(revoked.await(5, TimeUnit.SECONDS)).isTrue();
-                assertThat(redis.hasKey("asbg:auth:active:" + memberId)).isFalse();
+                assertThat(redis.hasKey(activeKey(memberId))).isFalse();
                 var login = executor.submit(() -> second.send("POST", LOGIN, credentials(username, PASSWORD), secondToken));
                 assertThat(loginVerifiedPassword.await(5, TimeUnit.SECONDS)).isTrue();
                 assertThatThrownBy(() -> login.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
@@ -424,7 +485,7 @@ class MemberAuthenticationIntegrationTest {
         expect(login, 200, "COMMON_SUCCESS");
         long memberId = body(login).path("data").path("memberId").asLong();
         doThrow(new RedisConnectionFailureException("test outage"))
-                .when(activeSessions).isActive(memberId, browser.sessionId());
+                .when(activeSessions).status(memberId, browser.sessionId());
 
         var failure = browser.send("GET", PROTECTED, null, null, ORIGIN);
         expect(failure, 503, "COMMON_503");
@@ -461,7 +522,8 @@ class MemberAuthenticationIntegrationTest {
         expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 500, "COMMON_500");
         assertThat(storedSessionId.get()).isNotNull();
         assertThat(sessions.findById(storedSessionId.get())).isNull();
-        assertThat(redis.hasKey("asbg:auth:active:" + memberId)).isFalse();
+        assertThat(redis.hasKey(activeKey(memberId))).isFalse();
+        assertThat(redis.hasKey(pendingKey(memberId))).isFalse();
         expect(browser.get(PROTECTED), 401, "COMMON_401");
         expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
     }
@@ -470,7 +532,7 @@ class MemberAuthenticationIntegrationTest {
     void expiresUnconfirmedClaimWhenFinalSaveAndReleaseFail() throws Exception {
         String username = register();
         long memberId = members.findByUsername(username).orElseThrow().getMemberId();
-        String activeKey = "asbg:auth:active:" + memberId;
+        String pendingKey = pendingKey(memberId);
         var failedSessionId = new AtomicReference<String>();
         doAnswer(invocation -> {
             Session session = invocation.getArgument(0);
@@ -488,9 +550,9 @@ class MemberAuthenticationIntegrationTest {
         var browser = new Browser();
         expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 503, "COMMON_503");
         assertThat(failedSessionId.get()).isNotNull();
-        assertThat(redis.hasKey(activeKey)).isTrue();
+        assertThat(redis.hasKey(pendingKey)).isTrue();
         assertThat(activeSessions.isActive(memberId, failedSessionId.get())).isFalse();
-        await().atMost(Duration.ofSeconds(12)).until(() -> Boolean.FALSE.equals(redis.hasKey(activeKey)));
+        await().atMost(Duration.ofSeconds(12)).until(() -> Boolean.FALSE.equals(redis.hasKey(pendingKey)));
         expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
     }
 
@@ -518,7 +580,8 @@ class MemberAuthenticationIntegrationTest {
         assertThat(failure.headers().firstValue("Access-Control-Allow-Origin")).contains(ORIGIN);
         assertThat(failedSessionId.get()).isNotNull();
         assertThat(sessions.findById(failedSessionId.get())).isNull();
-        assertThat(redis.hasKey("asbg:auth:active:" + memberId)).isFalse();
+        assertThat(redis.hasKey(activeKey(memberId))).isFalse();
+        assertThat(redis.hasKey(pendingKey(memberId))).isFalse();
 
         failSave.set(false);
         expect(browser.write("POST", LOGIN, credentials(username, PASSWORD)), 200, "COMMON_SUCCESS");
@@ -541,6 +604,14 @@ class MemberAuthenticationIntegrationTest {
         String username = username();
         expect(new Browser().write("POST", REGISTER, credentials(username, PASSWORD)), 201, "COMMON_SUCCESS");
         return username;
+    }
+
+    private static String activeKey(long memberId) {
+        return "asbg:auth:active:{" + memberId + "}";
+    }
+
+    private static String pendingKey(long memberId) {
+        return "asbg:auth:pending:{" + memberId + "}";
     }
 
     private String username() {
@@ -572,11 +643,17 @@ class MemberAuthenticationIntegrationTest {
     }
 
     private <T> java.util.List<T> concurrently(java.util.concurrent.Callable<T> first,
-                                              java.util.concurrent.Callable<T> second) throws Exception {
+                                               java.util.concurrent.Callable<T> second) throws Exception {
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var start = new CountDownLatch(1);
-            var firstResult = executor.submit(() -> { start.await(); return first.call(); });
-            var secondResult = executor.submit(() -> { start.await(); return second.call(); });
+            var firstResult = executor.submit(() -> {
+                start.await();
+                return first.call();
+            });
+            var secondResult = executor.submit(() -> {
+                start.await();
+                return second.call();
+            });
             start.countDown();
             return java.util.List.of(firstResult.get(15, TimeUnit.SECONDS), secondResult.get(15, TimeUnit.SECONDS));
         }
