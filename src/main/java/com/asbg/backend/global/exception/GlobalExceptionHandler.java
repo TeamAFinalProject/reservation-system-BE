@@ -5,6 +5,9 @@ import com.asbg.backend.global.presentation.FieldErrorResponse;
 import com.asbg.backend.global.presentation.FieldErrorResponse.FieldError;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -45,6 +48,11 @@ public class GlobalExceptionHandler {
         return validationFailure(errors);
     }
 
+    @ExceptionHandler(InvalidInputFieldException.class)
+    public ResponseEntity<BaseResponse<FieldErrorResponse>> handleInvalidInputField(InvalidInputFieldException exception) {
+        return validationFailure(List.of(fieldError(exception.field(), null)));
+    }
+
     @ExceptionHandler(HandlerMethodValidationException.class)
     public ResponseEntity<? extends BaseResponse<?>> handleMethodValidation(HandlerMethodValidationException exception) {
         if (exception.isForReturnValue()) {
@@ -73,6 +81,15 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<BaseResponse<Void>> handleUnreadableBody(HttpMessageNotReadableException exception) {
         return failure(ErrorCode.INVALID_REQUEST_BODY, HttpHeaders.EMPTY);
+    }
+
+    @ExceptionHandler({
+            RedisConnectionFailureException.class,
+            RedisSystemException.class,
+            QueryTimeoutException.class
+    })
+    public ResponseEntity<BaseResponse<Void>> handleStoreUnavailable() {
+        return failure(ErrorCode.SERVICE_UNAVAILABLE, HttpHeaders.EMPTY);
     }
 
     @ExceptionHandler(Exception.class)
