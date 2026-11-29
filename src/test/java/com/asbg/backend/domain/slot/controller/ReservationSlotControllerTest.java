@@ -1,5 +1,6 @@
 package com.asbg.backend.domain.slot.controller;
 
+import com.asbg.backend.domain.member.domain.MemberPrincipal;
 import com.asbg.backend.domain.slot.domain.ReservationSlot;
 import com.asbg.backend.domain.slot.repository.ReservationSlotRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +12,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -23,7 +26,7 @@ import java.util.List;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -36,6 +39,10 @@ class ReservationSlotControllerTest {
     private static final String ADMISSION_TOKEN_HEADER = "X-Admission-Token";
     private static final String ADMISSION_TOKEN = "test-admission-token";
     private static final int CAPACITY = 6;
+
+    // 실제 로그인(MemberSessionService)이 만드는 것과 같은 모양의 로그인 정보입니다.
+    private static final Authentication MEMBER = UsernamePasswordAuthenticationToken.authenticated(
+            new MemberPrincipal(1L, "test-member"), null, List.of());
 
     @Autowired
     private MockMvc mvc;
@@ -83,7 +90,7 @@ class ReservationSlotControllerTest {
     @Test
     void returnsAvailableDatesFromTodayWithDailyAvailability() throws Exception {
         mvc.perform(get("/api/slots/dates")
-                        .with(user("test-member"))
+                        .with(authentication(MEMBER))
                         .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
@@ -98,7 +105,7 @@ class ReservationSlotControllerTest {
     void returnsSlotsOfTheDateInStartTimeOrder() throws Exception {
         mvc.perform(get("/api/slots/")
                         .param("date", tomorrow.toString())
-                        .with(user("test-member"))
+                        .with(authentication(MEMBER))
                         .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
@@ -117,7 +124,7 @@ class ReservationSlotControllerTest {
     void acceptsSlotsPathWithoutTrailingSlash() throws Exception {
         mvc.perform(get("/api/slots")
                         .param("date", tomorrow.toString())
-                        .with(user("test-member"))
+                        .with(authentication(MEMBER))
                         .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.slots", hasSize(2)));
@@ -128,7 +135,7 @@ class ReservationSlotControllerTest {
         // DB에는 둘 다 예약 가능(true)이지만, 지금(15시)보다 먼저 시작해서 마감으로 보여야 함
         mvc.perform(get("/api/slots/")
                         .param("date", today.toString())
-                        .with(user("test-member"))
+                        .with(authentication(MEMBER))
                         .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.slots", hasSize(2)))
@@ -140,7 +147,7 @@ class ReservationSlotControllerTest {
     void returnsEmptySlotsWhenTheDateHasNoSlot() throws Exception {
         mvc.perform(get("/api/slots/")
                         .param("date", today.plusDays(10).toString())
-                        .with(user("test-member"))
+                        .with(authentication(MEMBER))
                         .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.slots", hasSize(0)));
@@ -148,7 +155,7 @@ class ReservationSlotControllerTest {
 
     @Test
     void returnsForbiddenWithoutAdmissionToken() throws Exception {
-        mvc.perform(get("/api/slots/dates").with(user("test-member")))
+        mvc.perform(get("/api/slots/dates").with(authentication(MEMBER)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.code").value("SLOT_403_1"))
@@ -156,7 +163,7 @@ class ReservationSlotControllerTest {
                 .andExpect(jsonPath("$.data").value(nullValue()));
         mvc.perform(get("/api/slots/")
                         .param("date", tomorrow.toString())
-                        .with(user("test-member")))
+                        .with(authentication(MEMBER)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("SLOT_403_1"));
     }
@@ -165,13 +172,13 @@ class ReservationSlotControllerTest {
     void returnsBadRequestForInvalidOrMissingDate() throws Exception {
         mvc.perform(get("/api/slots/")
                         .param("date", "2026/12/01")
-                        .with(user("test-member"))
+                        .with(authentication(MEMBER))
                         .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.code").value("COMMON_400"));
         mvc.perform(get("/api/slots/")
-                        .with(user("test-member"))
+                        .with(authentication(MEMBER))
                         .header(ADMISSION_TOKEN_HEADER, ADMISSION_TOKEN))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("COMMON_400"));
