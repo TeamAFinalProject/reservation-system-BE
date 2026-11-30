@@ -27,8 +27,8 @@ end
 local token = redis.call('get', KEYS[6]) -- 키 없으면 false
 if token then
     redis.call('del', ARGV[4] .. token, KEYS[6]) -- 토큰으로 회원을 찾는 키와 회원으로 토큰을 찾는 키를 함께 지움
-    redis.call('zrem', KEYS[7], ARGV[1]) -- 입장 슬롯 반납
 end
+redis.call('zrem', KEYS[7], ARGV[1]) -- 입장 슬롯 반납
 -- 대기 기록 회수 (대기 중이었다면 줄에서 뺌)
 redis.call('zrem', KEYS[2], ARGV[1])
 
@@ -43,6 +43,7 @@ local seq = redis.call('incr', KEYS[1])
 redis.call('zadd', KEYS[2], seq, ARGV[1]) -- key=line, score=seq, member=memberId
 redis.call('zadd', KEYS[3], nowMillis, ARGV[1]) -- key=heartbeat, score=진입시각(ms), member=memberId
 redis.call('hset', KEYS[4], 'sid', ARGV[2], 'browserId', ARGV[3]) -- waiting 키에 sid, browserId 저장
+redis.call('persist', KEYS[4]) -- 입장 때 걸린 TTL 제거 (다시 대기 중인 기록이 옛 만료 시각에 사라지지 않게)
 
 -- line에서 내 앞에 몇 명 있는지 반환
 return { 1, redis.call('zrank', KEYS[2], ARGV[1]) }

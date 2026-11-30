@@ -9,6 +9,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class QueueRedisKeys {
 
+    // 모든 큐 키는 {q} 해시태그로 같은 슬롯에 둔다 (Lua가 ARGV 접두사로 키를 직접 조합하므로 바꾸면 클러스터에서 깨짐)
     private static final String PREFIX = "asbg:queue:{q}:";
 
     public static final String SEQ = PREFIX + "seq";

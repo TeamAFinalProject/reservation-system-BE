@@ -10,3 +10,7 @@ management:
   health:
     redis:
       enabled: false
+app:
+  queue:
+    scheduler:
+      enabled: false

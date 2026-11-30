@@ -8,6 +8,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Repository;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 @Repository
@@ -27,6 +29,11 @@ public class QueueRepository {
     private static final RedisScript<Long> LEAVE =
             RedisScript.of(new ClassPathResource("redis/queue/leave.lua"), Long.class);
 
+    // 입장 처리 Valkey 스크립트
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript<List> ADMIT =
+            RedisScript.of(new ClassPathResource("redis/queue/admit.lua"), List.class);
+
     private final StringRedisTemplate redis;
 
     public EnterResult enter(long memberId, String sessionId, String browserId, String replaceableSessionId) {
@@ -39,7 +46,7 @@ public class QueueRepository {
                         QueueRedisKeys.reserved(memberId),
                         QueueRedisKeys.admissionByMember(memberId),
                         QueueRedisKeys.ADMITTED),
-                Long.toString(memberId), sessionId, browserId, QueueRedisKeys.admission(""),
+                Long.toString(memberId), sessionId, browserId, QueueRedisKeys.ADMISSION_PREFIX,
                 replaceableSessionId == null ? "" : replaceableSessionId);
         if ((Long) result.get(0) == REJECTED_RESERVED) {
             return EnterResult.REJECTED;
@@ -62,6 +69,31 @@ public class QueueRepository {
         return Long.valueOf(1).equals(removed);
     }
 
+    /**
+     * 만료된 입장자를 정리하고 빈 자리만큼 대기열 앞에서 입장시킴
+     *
+     * @param capacity 동시 입장 최대 인원
+     * @param ttl      입장 토큰 유효 시간
+     * @param grace    만료 후 토큰 키를 남겨 두는 시간
+     * @param tokens   발급할 토큰 후보 (앞에서부터 입장 순서대로 사용)
+     */
+    public AdmitResult admit(int capacity, Duration ttl, Duration grace, List<String> tokens) {
+        ArrayList<String> args = new ArrayList<>(6 + tokens.size());
+        args.add(Integer.toString(capacity));
+        args.add(Long.toString(ttl.toMillis()));
+        args.add(Long.toString(grace.toMillis()));
+        args.add(QueueRedisKeys.ADMISSION_PREFIX);
+        args.add(QueueRedisKeys.ADMISSION_MEMBER_PREFIX);
+        args.add(QueueRedisKeys.WAITING_PREFIX);
+        args.addAll(tokens);
+
+        List<?> result = redis.execute(
+                ADMIT,
+                List.of(QueueRedisKeys.LINE, QueueRedisKeys.ADMITTED, QueueRedisKeys.HEARTBEAT),
+                args.toArray());
+        return new AdmitResult((Long) result.get(0), (Long) result.get(1));
+    }
+
     // 대기 상태
     public record EnterResult(boolean alreadyReserved, long aheadCount, String otherSessionId) {
         static final EnterResult REJECTED = new EnterResult(true, 0, null);
@@ -73,5 +105,9 @@ public class QueueRepository {
         static EnterResult ownedBy(String otherSessionId) {
             return new EnterResult(false, 0, otherSessionId);
         }
+    }
+
+    // 입장 처리 결과
+    public record AdmitResult(long admitted, long expired) {
     }
 }

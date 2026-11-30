@@ -38,7 +38,7 @@ import static org.mockito.Mockito.doAnswer;
 })
 @ActiveProfiles({"test", "valkey-test"})
 @EnabledIfEnvironmentVariable(named = "RUN_VALKEY_TESTS", matches = "true")
-public class QueueEnterIntegrationTest {
+class QueueEnterIntegrationTest {
 
     private static final String PASSWORD = "test1234!";
     private static final String QUEUE = "/api/queue";
