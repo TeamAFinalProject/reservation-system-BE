@@ -1,6 +1,7 @@
 package com.asbg.backend.domain.queue;
 
 import com.asbg.backend.domain.queue.repository.QueueRedisKeys;
+import com.asbg.backend.domain.queue.repository.QueueRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -26,6 +28,9 @@ import java.util.concurrent.*;
 import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {  // 톰캣을 빈 포트에 띄움
         "spring.data.redis.host=127.0.0.1",
@@ -47,6 +52,9 @@ public class QueueEnterIntegrationTest {
 
     @Autowired
     private StringRedisTemplate redis;
+
+    @MockitoSpyBean
+    private QueueRepository queueRepository;
 
     @BeforeEach
     void clearValkeyState() {
@@ -205,6 +213,24 @@ public class QueueEnterIntegrationTest {
         assertThat(redis.hasKey(QueueRedisKeys.admissionByMember(first.memberId))).isFalse();
         assertThat(redis.hasKey(QueueRedisKeys.admission(token))).isFalse();
         assertThat(redis.opsForZSet().rank(QueueRedisKeys.LINE, member(other))).isZero();
+    }
+
+    @Test
+    @DisplayName("진입 처리 도중 세션이 교체되면 방금 쓴 대기 기록을 되돌리고 401을 반환한다")
+    void revertsEntryWhenSessionIsReplacedDuringEntry() throws Exception {
+        // given
+        Browser browser = new Browser().loggedIn();
+        String activeKey = "asbg:auth:active:{" + browser.memberId + "}";
+        doAnswer(invocation -> {
+            Object result = invocation.callRealMethod();
+            redis.opsForValue().set(activeKey, "replacing-session");
+            return result;
+        }).when(queueRepository).enter(anyLong(), anyString(), anyString());
+
+        // when, then
+        expect(browser.enter(), 401, "MEMBER_401_3");
+        assertThat(redis.hasKey(QueueRedisKeys.waiting(browser.memberId))).isFalse();
+        assertThat(redis.opsForZSet().score(QueueRedisKeys.LINE, member(browser))).isNull();
     }
 
     @Test
