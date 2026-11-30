@@ -28,8 +28,7 @@ import java.util.concurrent.*;
 import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doAnswer;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {  // 톰캣을 빈 포트에 띄움
@@ -225,7 +224,7 @@ public class QueueEnterIntegrationTest {
             Object result = invocation.callRealMethod();
             redis.opsForValue().set(activeKey, "replacing-session");
             return result;
-        }).when(queueRepository).enter(anyLong(), anyString(), anyString());
+        }).when(queueRepository).enter(anyLong(), anyString(), anyString(), isNull());
 
         // when, then
         expect(browser.enter(), 401, "MEMBER_401_3");
@@ -275,6 +274,35 @@ public class QueueEnterIntegrationTest {
         // then
         assertThat(positions).containsExactlyInAnyOrderElementsOf(LongStream.range(0, count).boxed().toList());
         assertThat(redis.opsForZSet().size(QueueRedisKeys.LINE)).isEqualTo(count);
+    }
+
+    @Test
+    @DisplayName("지연된 이전 요청이 새 세션의 기록을 건드리지 않는다")
+    void staleSessionDoesNotTouchTheNewSessionsRecord() throws Exception {
+        // given: 요청이 지연되는 동안 새 세션이 로그인하고 먼저 대기열에 진입
+        Browser browser = new Browser().loggedIn();
+        String activeKey = "asbg:auth:active:{" + browser.memberId + "}";
+        doAnswer(invocation -> {
+            redis.opsForValue().set(activeKey, "new-session");
+            redis.opsForHash().put(QueueRedisKeys.waiting(browser.memberId), "sid", "new-session");
+            redis.opsForZSet().add(QueueRedisKeys.LINE, member(browser), 1);
+            return invocation.callRealMethod();
+        }).when(queueRepository).enter(anyLong(), anyString(), anyString(), isNull());
+
+        // when, then
+        expect(browser.enter(), 401, "MEMBER_401_3");
+        assertThat(redis.opsForHash().get(QueueRedisKeys.waiting(browser.memberId), "sid")).isEqualTo("new-session");
+        assertThat(redis.opsForZSet().score(QueueRedisKeys.LINE, member(browser))).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("활성 세션은 남아 있던 이전 기록을 넘겨받는다")
+    void activeSessionTakesOverALeftoverRecord() throws Exception {
+        Browser browser = new Browser().loggedIn();
+        redis.opsForHash().put(QueueRedisKeys.waiting(browser.memberId), "sid", "old-session");
+
+        expectQueued(browser.enter(), 0);
+        assertThat(redis.opsForHash().get(QueueRedisKeys.waiting(browser.memberId), "sid")).isEqualTo(browser.sessionId());
     }
 
     // ============== 헬퍼 메서드 ==============

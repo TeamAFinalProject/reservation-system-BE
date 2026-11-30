@@ -16,6 +16,7 @@ import java.util.List;
 public class QueueRepository {
 
     private static final long REJECTED_RESERVED = -1L;
+    private static final long REJECTED_OTHER_SESSION = -2L;
 
     // 대기열 진입 Valkey 스크립트
     @SuppressWarnings("rawtypes")
@@ -28,7 +29,7 @@ public class QueueRepository {
 
     private final StringRedisTemplate redis;
 
-    public EnterResult enter(long memberId, String sessionId, String browserId) {
+    public EnterResult enter(long memberId, String sessionId, String browserId, String replaceableSessionId) {
         List<?> result = redis.execute(
                 ENTER,
                 List.of(QueueRedisKeys.SEQ,
@@ -38,9 +39,13 @@ public class QueueRepository {
                         QueueRedisKeys.reserved(memberId),
                         QueueRedisKeys.admissionByMember(memberId),
                         QueueRedisKeys.ADMITTED),
-                Long.toString(memberId), sessionId, browserId, QueueRedisKeys.admission(""));
+                Long.toString(memberId), sessionId, browserId, QueueRedisKeys.admission(""),
+                replaceableSessionId == null ? "" : replaceableSessionId);
         if ((Long) result.get(0) == REJECTED_RESERVED) {
             return EnterResult.REJECTED;
+        }
+        if ((Long) result.get(0) == REJECTED_OTHER_SESSION) {
+            return EnterResult.ownedBy((String) result.get(2));
         }
         return EnterResult.registered((Long) result.get(1));
     }
@@ -58,11 +63,15 @@ public class QueueRepository {
     }
 
     // 대기 상태
-    public record EnterResult(boolean alreadyReserved, long aheadCount) {
-        static final EnterResult REJECTED = new EnterResult(true, 0);
+    public record EnterResult(boolean alreadyReserved, long aheadCount, String otherSessionId) {
+        static final EnterResult REJECTED = new EnterResult(true, 0, null);
 
         static EnterResult registered(long aheadCount) {
-            return new EnterResult(false, aheadCount);
+            return new EnterResult(false, aheadCount, null);
+        }
+
+        static EnterResult ownedBy(String otherSessionId) {
+            return new EnterResult(false, 0, otherSessionId);
         }
     }
 }

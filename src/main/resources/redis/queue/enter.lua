@@ -4,14 +4,23 @@
 -- KEYS[5]=reserved:{m}  KEYS[6]=admission:member:{m}  KEYS[7]=admitted
 
 -- ARGV[1]=memberId  ARGV[2]=sid  ARGV[3]=browserId  ARGV[4]=admission 키 접두사
+-- ARGV[5]=덮어써도 되는 기존 sid ('' 이면 기록이 없거나 내 sid일 때만 진행)
 
--- 반환: {-1, -1} 예약 완료로 거부 / {1, rank} 등록 성공(rank = 내 앞 대기 인원)
+-- 반환: {-1, -1} 예약 완료로 거부
+--      {1, rank} 등록 성공(rank = 내 앞 대기 인원)
+--      {-2, -1, 기존 sid} 다른 세션의 기록이라 아무것도 쓰지 않음
 
 -- ------------------------------------------------------------------------
 
 -- 이미 예약 완료한 경우
 if redis.call('exists', KEYS[5]) == 1 then -- 키 있으면 1, 없으면 0
     return { -1, -1 }
+end
+
+-- 다른 세션의 기록은 덮어써도 된다고 지정받은 경우에만 교체
+local owner = redis.call('hget', KEYS[4], 'sid') -- 없으면 false
+if owner and owner ~= ARGV[2] and owner ~= ARGV[5] then
+    return { -2, -1, owner }
 end
 
 -- 이미 대기열 진입 됐는데 또 진입한 경우 맨 뒤로 보내기

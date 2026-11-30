@@ -32,7 +32,15 @@ public class QueueService {
      * @param browserId 브라우저 ID (X-Browser-Id)
      */
     public QueueStatusResponse enter(long memberId, String sessionId, String browserId) {
-        EnterResult enterResult = queue.enter(memberId, sessionId, normalizeBrowserId(browserId));
+        String normalizedBrowserId = normalizeBrowserId(browserId);
+        EnterResult enterResult = queue.enter(memberId, sessionId, normalizedBrowserId, null);
+        if (enterResult.otherSessionId() != null) {
+            requireStillActive(memberId, sessionId);
+            enterResult = queue.enter(memberId, sessionId, normalizedBrowserId, enterResult.otherSessionId());
+            if (enterResult.otherSessionId() != null) {
+                throw new BusinessException(MemberErrorCode.DUPLICATE_SESSION);
+            }
+        }
         if (enterResult.alreadyReserved()) {
             throw new BusinessException(QueueErrorCode.ALREADY_RESERVED);
         }
