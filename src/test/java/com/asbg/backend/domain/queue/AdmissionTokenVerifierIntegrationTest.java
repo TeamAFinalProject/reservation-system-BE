@@ -18,6 +18,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -69,24 +70,30 @@ class AdmissionTokenVerifierIntegrationTest {
     @DisplayName("발급되지 않은 토큰은 거부한다")
     void rejectsUnknownToken() {
         assertRejected(() -> verifier.verify(1, "forged-token"), QueueErrorCode.NOT_ADMITTED);
+        assertRejected(() -> verifier.verify(1, UUID.randomUUID().toString()), QueueErrorCode.NOT_ADMITTED);
     }
 
     @Test
     @DisplayName("다른 회원의 토큰은 만료 여부와 관계없이 위조와 같게 거부한다")
     void rejectsOtherMembersToken() {
-        issue("valid", 2, System.currentTimeMillis() + 60_000);
-        issue("expired", 2, 1);
-
-        assertRejected(() -> verifier.verify(1, "valid"), QueueErrorCode.NOT_ADMITTED);
-        assertRejected(() -> verifier.verify(1, "expired"), QueueErrorCode.NOT_ADMITTED);
+        String valid = issue(2, System.currentTimeMillis() + 60_000);
+        String expired = issue(2, 1);
+        assertRejected(() -> verifier.verify(1, valid), QueueErrorCode.NOT_ADMITTED);
+        assertRejected(() -> verifier.verify(1, expired), QueueErrorCode.NOT_ADMITTED);
     }
 
     @Test
     @DisplayName("유효 시간이 지난 본인 토큰은 만료로 거부한다")
     void rejectsExpiredToken() {
-        issue("expired", 1, 1);
+        String expired = issue(1, 1);
+        assertRejected(() -> verifier.verify(1, expired), QueueErrorCode.TOKEN_EXPIRED);
+    }
 
-        assertRejected(() -> verifier.verify(1, "expired"), QueueErrorCode.TOKEN_EXPIRED);
+    @Test
+    @DisplayName("회원 인덱스 키를 가리키는 토큰은 저장소 오류 없이 거부한다")
+    void rejectsTokenPointingAtMemberIndex() {
+        redis.opsForValue().set(QueueRedisKeys.admissionByMember(1), UUID.randomUUID().toString());
+        assertRejected(() -> verifier.verify(1, "member:1"), QueueErrorCode.NOT_ADMITTED);
     }
 
     // ============== 헬퍼 메서드 ==============
@@ -94,10 +101,12 @@ class AdmissionTokenVerifierIntegrationTest {
     /**
      * admit.lua와 같은 형식으로 토큰 Hash를 직접 저장
      */
-    private void issue(String token, long memberId, long expiresAtMillis) {
+    private String issue(long memberId, long expiresAtMillis) {
+        String token = UUID.randomUUID().toString();
         redis.opsForHash().putAll(QueueRedisKeys.admission(token), Map.of(
                 "memberId", Long.toString(memberId),
                 "expiresAt", Long.toString(expiresAtMillis)));
+        return token;
     }
 
     private void assertRejected(Executable call, BaseErrorCode expected) {
