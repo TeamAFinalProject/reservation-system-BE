@@ -5,6 +5,7 @@ import com.asbg.backend.domain.member.domain.MemberErrorCode;
 import com.asbg.backend.domain.member.domain.MemberPrincipal;
 import com.asbg.backend.domain.member.dto.request.CredentialsRequest;
 import com.asbg.backend.domain.member.dto.response.MemberResponse;
+import com.asbg.backend.domain.member.event.SessionReplacementEvent;
 import com.asbg.backend.domain.member.repository.MemberRepository;
 import com.asbg.backend.global.config.SessionStoreConfig;
 import com.asbg.backend.global.exception.BusinessException;
@@ -12,6 +13,8 @@ import com.asbg.backend.global.exception.ErrorCode;
 import com.asbg.backend.global.security.ActiveMemberSessions;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -31,6 +34,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.util.List;
 
+@Slf4j
 @Service
 @Profile(SessionStoreConfig.ENABLED_PROFILE)
 public class MemberSessionService {
@@ -40,11 +44,13 @@ public class MemberSessionService {
     private final ActiveMemberSessions activeSessions;
     private final SecurityContextRepository contextRepository;
     private final SessionAuthenticationStrategy sessionStrategy;
+    private final ApplicationEventPublisher eventPublisher;
     private final SecurityContextLogoutHandler logoutHandler = new SecurityContextLogoutHandler();
 
     public MemberSessionService(AuthenticationManager authenticationManager, MemberRepository members,
                                 MemberService memberService, ActiveMemberSessions activeSessions,
-                                SecurityContextRepository contextRepository, CsrfTokenRepository csrfTokens) {
+                                SecurityContextRepository contextRepository, CsrfTokenRepository csrfTokens,
+                                ApplicationEventPublisher eventPublisher) {
         this.authenticationManager = authenticationManager;
         this.members = members;
         this.memberService = memberService;
@@ -52,6 +58,7 @@ public class MemberSessionService {
         this.contextRepository = contextRepository;
         this.sessionStrategy = new CompositeSessionAuthenticationStrategy(List.of(
                 new ChangeSessionIdAuthenticationStrategy(), new CsrfAuthenticationStrategy(csrfTokens)));
+        this.eventPublisher = eventPublisher;
         logoutHandler.setSecurityContextRepository(contextRepository);
     }
 
@@ -87,7 +94,7 @@ public class MemberSessionService {
                         @Override
                         public void afterCommit() {
                             SessionStoreConfig.completeLoginAfterSessionSave(request,
-                                    () -> activeSessions.confirm(identity.memberId(), sessionId).confirmed(),
+                                    () -> confirmLogin(identity.memberId(), sessionId),
                                     () -> revokeFailedLogin(identity.memberId(), sessionId, request));
                         }
 
@@ -136,6 +143,23 @@ public class MemberSessionService {
             if (failure != cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
             }
+        }
+    }
+
+    private boolean confirmLogin(long memberId, String sessionId) {
+        ActiveMemberSessions.Confirmation confirmation = activeSessions.confirm(memberId, sessionId);
+        // 로그인 성공(확정) 시에만 세션 교체
+        if (confirmation.confirmed() && confirmation.replacedSessionId() != null) {
+            publishSessionReplaced(memberId, confirmation.replacedSessionId());
+        }
+        return confirmation.confirmed();
+    }
+
+    private void publishSessionReplaced(long memberId, String replacedSessionId) {
+        try {
+            eventPublisher.publishEvent(new SessionReplacementEvent(memberId, replacedSessionId));
+        } catch (RuntimeException e) {
+            log.warn("세션 교체 후속 처리 실패 ({})", e.getClass().getSimpleName());
         }
     }
 

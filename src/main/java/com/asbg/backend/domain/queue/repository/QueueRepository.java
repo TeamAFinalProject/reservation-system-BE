@@ -22,6 +22,10 @@ public class QueueRepository {
     private static final RedisScript<List> ENTER =
             RedisScript.of(new ClassPathResource("redis/queue/enter.lua"), List.class);
 
+    // 대기열 이탈 Valkey 스크립트
+    private static final RedisScript<Long> LEAVE =
+            RedisScript.of(new ClassPathResource("redis/queue/leave.lua"), Long.class);
+
     private final StringRedisTemplate redis;
 
     public EnterResult enter(long memberId, String sessionId, String browserId) {
@@ -39,6 +43,18 @@ public class QueueRepository {
             return EnterResult.REJECTED;
         }
         return EnterResult.registered((Long) result.get(1));
+    }
+
+    public boolean leave(long memberId, String sessionId) {
+        Long removed = redis.execute(
+                LEAVE,
+                List.of(QueueRedisKeys.waiting(memberId),
+                        QueueRedisKeys.LINE,
+                        QueueRedisKeys.HEARTBEAT,
+                        QueueRedisKeys.ADMITTED,
+                        QueueRedisKeys.admissionByMember(memberId)),
+                Long.toString(memberId), sessionId, QueueRedisKeys.ADMISSION_PREFIX);
+        return Long.valueOf(1).equals(removed);
     }
 
     // 대기 상태

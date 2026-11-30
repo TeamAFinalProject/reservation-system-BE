@@ -172,11 +172,39 @@ public class QueueEnterIntegrationTest {
         expect(new Browser().enter(), 401, "COMMON_401");
 
         // given
-        Browser browser = new Browser();
+        Browser browser = new Browser().loggedIn();
 
         // when, then
         expect(browser.send("POST", QUEUE, null, null, browser.browserId), 403, "COMMON_403");
         assertThat(redis.opsForZSet().size(QueueRedisKeys.LINE)).isZero();
+    }
+
+    @Test
+    @DisplayName("다른 곳에서 같은 계정으로 로그인하면 기존 세션의 순번과 입장 토큰을 회수한다")
+    void removesReplacedSessionFromQueueOnRelogin() throws Exception {
+        // given
+        Browser first = new Browser().loggedIn();
+        Browser other = new Browser().loggedIn();
+
+        expect(first.enter(), 200, "COMMON_SUCCESS");
+        expect(other.enter(), 200, "COMMON_SUCCESS");
+
+        String token = "replaced-token";
+        redis.opsForValue().set(QueueRedisKeys.admissionByMember(first.memberId), token);
+        redis.opsForHash().put(QueueRedisKeys.admission(token), "memberId", member(first));
+        redis.opsForZSet().add(QueueRedisKeys.ADMITTED, member(first), Long.MAX_VALUE);
+
+        // when: 같은 계정으로 다른 브라우저 로그인
+        new Browser().loggedInAs(first.username);
+
+        // then
+        assertThat(redis.hasKey(QueueRedisKeys.waiting(first.memberId))).isFalse();
+        assertThat(redis.opsForZSet().score(QueueRedisKeys.LINE, member(first))).isNull();
+        assertThat(redis.opsForZSet().score(QueueRedisKeys.HEARTBEAT, member(first))).isNull();
+        assertThat(redis.opsForZSet().score(QueueRedisKeys.ADMITTED, member(first))).isNull();
+        assertThat(redis.hasKey(QueueRedisKeys.admissionByMember(first.memberId))).isFalse();
+        assertThat(redis.hasKey(QueueRedisKeys.admission(token))).isFalse();
+        assertThat(redis.opsForZSet().rank(QueueRedisKeys.LINE, member(other))).isZero();
     }
 
     @Test
@@ -261,16 +289,26 @@ public class QueueEnterIntegrationTest {
                 .build();
         private final String browserId = UUID.randomUUID().toString();
         private long memberId;
+        private String username;
 
         /**
          * 회원가입 후 로그인 상태의 브라우저를 리턴
          */
         Browser loggedIn() throws Exception {
-            String username = "queue_" + UUID.randomUUID().toString().replace("-", "");
-            String credentials = json.writeValueAsString(Map.of("username", username, "password", PASSWORD));
+            String newUsername = "queue_" + UUID.randomUUID().toString().replace("-", "");
+            String credentials = json.writeValueAsString(Map.of("username", newUsername, "password", PASSWORD));
             expect(send("POST", "/api/members", credentials, csrf(), null), 201, "COMMON_SUCCESS");
+            return loggedInAs(newUsername);
+        }
+
+        /**
+         * 이미 가입한 계정으로 로그인 (다른 기기 로그인 재현)
+         */
+        Browser loggedInAs(String username) throws Exception {
+            String credentials = json.writeValueAsString(Map.of("username", username, "password", PASSWORD));
             var login = send("POST", "/api/auth/login", credentials, csrf(), null);
             expect(login, 200, "COMMON_SUCCESS");
+            this.username = username;
             memberId = body(login).path("data").path("memberId").asLong();
             return this;
         }
