@@ -9,8 +9,10 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Repository;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 @Profile(SessionStoreConfig.ENABLED_PROFILE)
@@ -36,6 +38,7 @@ public class QueueRepository {
 
     private final StringRedisTemplate redis;
 
+    // 대기열 입장
     public EnterResult enter(long memberId, String sessionId, String browserId, String replaceableSessionId) {
         List<?> result = redis.execute(
                 ENTER,
@@ -57,6 +60,7 @@ public class QueueRepository {
         return EnterResult.registered((Long) result.get(1));
     }
 
+    // 대기열 이탈 (해당 세션의 대기, 입장 기록을 모두 제거)
     public boolean leave(long memberId, String sessionId) {
         Long removed = redis.execute(
                 LEAVE,
@@ -94,6 +98,19 @@ public class QueueRepository {
         return new AdmitResult((Long) result.get(0), (Long) result.get(1));
     }
 
+    // 입장 토큰 조회 (키가 없거나 필드 빠졌으면 empty)
+    public Optional<AdmissionToken> findAdmission(String token) {
+        List<Object> values = redis.opsForHash()
+                .multiGet(QueueRedisKeys.admission(token), List.of("memberId", "expiresAt"));
+        if (values.get(0) == null || values.get(1) == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new AdmissionToken(
+                Long.parseLong((String) values.get(0)),
+                Instant.ofEpochMilli(Long.parseLong((String) values.get(1)))
+        ));
+    }
+
     // 대기 상태
     public record EnterResult(boolean alreadyReserved, long aheadCount, String otherSessionId) {
         static final EnterResult REJECTED = new EnterResult(true, 0, null);
@@ -109,5 +126,9 @@ public class QueueRepository {
 
     // 입장 처리 결과
     public record AdmitResult(long admitted, long expired) {
+    }
+
+    // 입장 토큰
+    public record AdmissionToken(long memberId, Instant expiresAt) {
     }
 }
