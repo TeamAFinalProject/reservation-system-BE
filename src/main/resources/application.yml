@@ -23,6 +23,13 @@ app:
   auth:
     idle-timeout: ${AUTH_IDLE_TIMEOUT:30m}
     absolute-timeout: ${AUTH_ABSOLUTE_TIMEOUT:12h}
+  queue:
+    admission-capacity: ${QUEUE_ADMISSION_CAPACITY:50}
+    admission-ttl: ${QUEUE_ADMISSION_TTL:5m}
+    admission-grace: ${QUEUE_ADMISSION_GRACE:10m}
+    admit-interval: ${QUEUE_ADMIT_INTERVAL:1s}
+    scheduler:
+      enabled: ${QUEUE_SCHEDULER_ENABLED:true}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:}
 

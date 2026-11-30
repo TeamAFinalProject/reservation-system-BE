@@ -5,7 +5,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
-import org.springframework.session.SessionRepository;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -14,57 +13,90 @@ import java.util.List;
 @Component
 @Profile(SessionStoreConfig.ENABLED_PROFILE)
 public class ActiveMemberSessions {
-    private static final String PREFIX = "asbg:auth:active:";
-    private static final String PENDING_PREFIX = "pending:";
+
     private static final Duration PENDING_TIMEOUT = Duration.ofSeconds(10);
-    private static final RedisScript<Long> CONFIRM = RedisScript.of("""
-            if redis.call('get', KEYS[1]) == ARGV[1] then
-                redis.call('psetex', KEYS[1], ARGV[3], ARGV[2])
-                return 1
+
+    private static final RedisScript<String> CONFIRM = RedisScript.of("""
+            if redis.call('get', KEYS[2]) ~= ARGV[1] then
+                return false
             end
-            return 0
-            """, Long.class);
+            local previous = redis.call('get', KEYS[1])
+            redis.call('psetex', KEYS[1], ARGV[2], ARGV[1])
+            redis.call('del', KEYS[2])
+            return previous or ''
+            """, String.class);
+
     private static final RedisScript<Long> RELEASE = RedisScript.of("""
-            local owner = redis.call('get', KEYS[1])
-            if owner == ARGV[1] or owner == ARGV[2] then
-                return redis.call('del', KEYS[1])
+            local released = 0
+            for i = 1, 2 do
+                if redis.call('get', KEYS[i]) == ARGV[1] then
+                    released = released + redis.call('del', KEYS[i])
+                end
             end
-            return 0
+            return released
             """, Long.class);
 
     private final StringRedisTemplate redis;
-    private final SessionRepository<?> sessions;
     private final Duration absoluteTimeout;
 
-    public ActiveMemberSessions(StringRedisTemplate redis, SessionRepository<?> sessions,
+    public ActiveMemberSessions(StringRedisTemplate redis,
                                 @Value("${app.auth.absolute-timeout}") Duration absoluteTimeout) {
         this.redis = redis;
-        this.sessions = sessions;
         this.absoluteTimeout = absoluteTimeout;
     }
 
     public boolean isActive(long memberId, String sessionId) {
-        return sessionId.equals(redis.opsForValue().get(PREFIX + memberId));
+        return status(memberId, sessionId) == SessionStatus.ACTIVE;
     }
 
     public boolean claim(long memberId, String sessionId) {
-        String key = PREFIX + memberId;
-        String existing = redis.opsForValue().get(key);
-        if (existing != null) {
-            if (existing.startsWith(PENDING_PREFIX) || sessions.findById(existing) != null) {
-                return false;
-            }
-            release(memberId, existing);
-        }
-        return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, PENDING_PREFIX + sessionId, PENDING_TIMEOUT));
+        return Boolean.TRUE.equals(
+                redis.opsForValue().setIfAbsent(pendingKey(memberId), sessionId, PENDING_TIMEOUT));
     }
 
-    public boolean confirm(long memberId, String sessionId) {
-        return Long.valueOf(1).equals(redis.execute(CONFIRM, List.of(PREFIX + memberId),
-                PENDING_PREFIX + sessionId, sessionId, Long.toString(absoluteTimeout.toMillis())));
+    public Confirmation confirm(long memberId, String sessionId) {
+        String previous = redis.execute(
+                CONFIRM,
+                List.of(activeKey(memberId), pendingKey(memberId)),
+                sessionId, Long.toString(absoluteTimeout.toMillis()));
+        if (previous == null) {
+            return Confirmation.FAILED;
+        }
+        return new Confirmation(true, previous.isEmpty() ? null : previous);
     }
 
     public void release(long memberId, String sessionId) {
-        redis.execute(RELEASE, List.of(PREFIX + memberId), sessionId, PENDING_PREFIX + sessionId);
+        redis.execute(RELEASE, List.of(activeKey(memberId), pendingKey(memberId)), sessionId);
+    }
+
+    public void revokeAll(long memberId) {
+        redis.delete(List.of(activeKey(memberId), pendingKey(memberId)));
+    }
+    
+    private static String activeKey(long memberId) {
+        return "asbg:auth:active:{" + memberId + "}";
+    }
+
+    private static String pendingKey(long memberId) {
+        return "asbg:auth:pending:{" + memberId + "}";
+    }
+
+    public record Confirmation(boolean confirmed, String replacedSessionId) {
+        static final Confirmation FAILED = new Confirmation(false, null);
+    }
+
+    // Redis에서 세션의 상태를 조회
+    public SessionStatus status(long memberId, String sessionId) {
+        String active = redis.opsForValue().get(activeKey(memberId));
+        if (active == null) {
+            return SessionStatus.ABSENT;
+        }
+        return active.equals(sessionId) ? SessionStatus.ACTIVE : SessionStatus.REPLACED;
+    }
+
+    public enum SessionStatus {
+        ACTIVE,   // 활성 키 존재
+        REPLACED, // 다른 곳에서 로그인해 교체됨
+        ABSENT    // 활성 키 없음
     }
 }
