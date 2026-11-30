@@ -6,8 +6,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 
-import java.time.Clock;
-
 import static org.mockito.Mockito.mock;
 
 /**
@@ -20,6 +18,6 @@ public class NoValkeyAdmissionTokenConfig {
 
     @Bean
     AdmissionTokenVerifier admissionTokenVerifier() {
-        return new AdmissionTokenVerifier(mock(QueueRepository.class), Clock.systemUTC());
+        return new AdmissionTokenVerifier(mock(QueueRepository.class));
     }
 }

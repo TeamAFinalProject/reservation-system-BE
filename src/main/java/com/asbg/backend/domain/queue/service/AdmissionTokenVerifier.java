@@ -9,7 +9,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
-import java.time.Clock;
 import java.util.regex.Pattern;
 
 /**
@@ -21,12 +20,11 @@ import java.util.regex.Pattern;
 public class AdmissionTokenVerifier {
 
     private final QueueRepository queue;
-    private final Clock clock;
 
     // 스케줄러가 발급하는 토큰 형식 (UUID.randomUUID().toString())
     private static final Pattern ISSUED_TOKEN =
             Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
-    
+
     /**
      * 토큰이 이 회원에게 발급됐고 아직 유효하면 통과, 아니면 BusinessException
      */
@@ -39,7 +37,7 @@ public class AdmissionTokenVerifier {
         if (admission.memberId() != memberId) { // 자신의 토큰을 보냈는지
             throw new BusinessException(QueueErrorCode.NOT_ADMITTED);
         }
-        if (!clock.instant().isBefore(admission.expiresAt())) { // 토큰이 만료되지 않았는지
+        if (!admission.checkedAt().isBefore(admission.expiresAt())) { // Valkey 시각 기준으로 만료되지 않았는지
             throw new BusinessException(QueueErrorCode.TOKEN_EXPIRED);
         }
     }

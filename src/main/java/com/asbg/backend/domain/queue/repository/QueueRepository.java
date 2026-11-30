@@ -36,6 +36,11 @@ public class QueueRepository {
     private static final RedisScript<List> ADMIT =
             RedisScript.of(new ClassPathResource("redis/queue/admit.lua"), List.class);
 
+    // 입장 토큰 조회 Valkey 스크립트 (Valkey 기준 현재 시각도 함께 반환)
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript<List> FIND_ADMISSION =
+            RedisScript.of(new ClassPathResource("redis/queue/find_admission.lua"), List.class);
+
     private final StringRedisTemplate redis;
 
     // 대기열 입장
@@ -100,14 +105,14 @@ public class QueueRepository {
 
     // 입장 토큰 조회 (키가 없거나 필드 빠졌으면 empty)
     public Optional<AdmissionToken> findAdmission(String token) {
-        List<Object> values = redis.opsForHash()
-                .multiGet(QueueRedisKeys.admission(token), List.of("memberId", "expiresAt"));
-        if (values.get(0) == null || values.get(1) == null) {
+        List<?> result = redis.execute(FIND_ADMISSION, List.of(QueueRedisKeys.admission(token)));
+        if (result.isEmpty()) {
             return Optional.empty();
         }
         return Optional.of(new AdmissionToken(
-                Long.parseLong((String) values.get(0)),
-                Instant.ofEpochMilli(Long.parseLong((String) values.get(1)))
+                Long.parseLong((String) result.get(0)),
+                Instant.ofEpochMilli(Long.parseLong((String) result.get(1))),
+                Instant.ofEpochMilli((Long) result.get(2))
         ));
     }
 
@@ -129,6 +134,6 @@ public class QueueRepository {
     }
 
     // 입장 토큰
-    public record AdmissionToken(long memberId, Instant expiresAt) {
+    public record AdmissionToken(long memberId, Instant expiresAt, Instant checkedAt) {
     }
 }
