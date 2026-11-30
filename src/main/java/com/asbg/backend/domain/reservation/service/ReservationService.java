@@ -10,7 +10,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @Profile("!smoke")
-@Transactional(readOnly = true)
 public class ReservationService {
     private final ReservationRepository reservations;
 
@@ -18,6 +17,7 @@ public class ReservationService {
         this.reservations = reservations;
     }
 
+    @Transactional(readOnly = true)
     public MyReservationsResponse getMyReservations(long memberId) {
         return new MyReservationsResponse(reservations.findAllByMemberMemberIdOrderByReservationIdDesc(memberId)
                 .stream()
