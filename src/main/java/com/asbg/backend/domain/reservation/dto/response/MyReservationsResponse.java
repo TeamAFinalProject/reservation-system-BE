@@ -13,7 +13,8 @@ public record MyReservationsResponse(List<ReservationResponse> reservations) {
             @Schema(allowableValues = {"CONFIRMED", "CANCELLED"}, example = "CONFIRMED") String status,
             @Schema(example = "2026-12-01T10:00:00") LocalDateTime startAt,
             @Schema(example = "2026-12-01T11:00:00") LocalDateTime endAt,
-            @Schema(nullable = true, description = "취소하지 않은 예약은 null") LocalDateTime cancelledAt
+            @Schema(nullable = true, example = "2026-11-21T15:30:00",
+                    description = "취소 일시(시간대 표기 없음). 취소하지 않은 예약은 null") LocalDateTime cancelledAt
     ) {
     }
 }
