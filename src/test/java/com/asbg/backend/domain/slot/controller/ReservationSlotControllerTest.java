@@ -1,8 +1,11 @@
 package com.asbg.backend.domain.slot.controller;
 
 import com.asbg.backend.domain.member.domain.MemberPrincipal;
+import com.asbg.backend.domain.queue.domain.QueueErrorCode;
+import com.asbg.backend.domain.queue.service.AdmissionTokenVerifier;
 import com.asbg.backend.domain.slot.domain.ReservationSlot;
 import com.asbg.backend.domain.slot.repository.ReservationSlotRepository;
+import com.asbg.backend.global.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +18,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Clock;
@@ -23,9 +27,11 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 
-import static org.hamcrest.Matchers.hasSize;
-import static org.hamcrest.Matchers.notNullValue;
-import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.*;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -49,6 +55,9 @@ class ReservationSlotControllerTest {
 
     @Autowired
     private ReservationSlotRepository slots;
+
+    @MockitoBean
+    private AdmissionTokenVerifier admissionTokenVerifier;
 
     // 테스트에서는 "지금"을 2026-12-01 15:00(한국 시간)으로 고정합니다.
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
@@ -99,6 +108,7 @@ class ReservationSlotControllerTest {
                 .andExpect(jsonPath("$.data.dates[0].isAvailable").value(true))
                 .andExpect(jsonPath("$.data.dates[1].date").value(dayAfterTomorrow.toString()))
                 .andExpect(jsonPath("$.data.dates[1].isAvailable").value(false));
+        verify(admissionTokenVerifier).verify(1L, ADMISSION_TOKEN);
     }
 
     @Test
@@ -155,17 +165,19 @@ class ReservationSlotControllerTest {
 
     @Test
     void returnsForbiddenWithoutAdmissionToken() throws Exception {
+        doThrow(new BusinessException(QueueErrorCode.NOT_ADMITTED))
+                .when(admissionTokenVerifier).verify(anyLong(), isNull());
+
         mvc.perform(get("/api/slots/dates").with(authentication(MEMBER)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.code").value("SLOT_403_1"))
-                .andExpect(jsonPath("$.message").value("입장 토큰이 없거나 유효하지 않습니다."))
+                .andExpect(jsonPath("$.code").value("QUEUE_403_1"))
                 .andExpect(jsonPath("$.data").value(nullValue()));
         mvc.perform(get("/api/slots/")
                         .param("date", tomorrow.toString())
                         .with(authentication(MEMBER)))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("SLOT_403_1"));
+                .andExpect(jsonPath("$.code").value("QUEUE_403_1"));
     }
 
     @Test
