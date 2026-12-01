@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.data.redis.host=127.0.0.1",
         "spring.data.redis.port=${VALKEY_PORT:6379}",
+        "spring.data.redis.database=${QUEUE_TEST_VALKEY_DB:15}",
         "spring.datasource.url=jdbc:h2:mem:queue-cancel;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "app.queue.scheduler.enabled=false",
         "app.queue.admission-capacity=1"

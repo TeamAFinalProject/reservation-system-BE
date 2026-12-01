@@ -131,7 +131,7 @@ public class QueueRepository {
      * 입장 가능하면 입장 토큰과 만료 시각 반환
      * Lua 반환 목록 첫 번째 값은 결과 코드
      */
-    public StatusResult status(long memberId, String sessionId, String browserId){
+    public StatusResult status(long memberId, String sessionId, String browserId) {
         List<?> result = redis.execute(
                 STATUS,
                 List.of(
@@ -159,7 +159,7 @@ public class QueueRepository {
     }
 
     // 세션과 탭이 일치하면 대기, 입장 기록 제거
-    public CancelResult cancel(long memberId, String sessionId, String browserId){
+    public CancelResult cancel(long memberId, String sessionId, String browserId) {
         Long result = redis.execute(
                 CANCEL,
                 List.of(
@@ -172,16 +172,16 @@ public class QueueRepository {
                 Long.toString(memberId), sessionId, QueueRedisKeys.ADMISSION_PREFIX, browserId
         );
 
-        if(Long.valueOf(1).equals(result)){
+        if (Long.valueOf(1).equals(result)) {
             return CancelResult.CANCELLED;
         }
-        if(Long.valueOf(-1).equals(result)){
+        if (Long.valueOf(-1).equals(result)) {
             return CancelResult.NOT_IN_QUEUE;
         }
-        if(Long.valueOf(-2).equals(result)){
+        if (Long.valueOf(-2).equals(result)) {
             return CancelResult.ANOTHER_TAB_ACTIVE;
         }
-        throw new IllegalStateException("알 수 없는 대기열 취소 결과 코드: "+result);
+        throw new IllegalStateException("알 수 없는 대기열 취소 결과 코드: " + result);
     }
 
     // 대기 상태
@@ -214,7 +214,7 @@ public class QueueRepository {
     public record StatusResult(StatusOutcome outcome, long aheadCount, String token, Instant expiresAt) {
     }
 
-    public enum CancelResult{
+    public enum CancelResult {
         CANCELLED, NOT_IN_QUEUE, ANOTHER_TAB_ACTIVE
     }
 }

@@ -4,9 +4,9 @@ import com.asbg.backend.domain.member.domain.MemberErrorCode;
 import com.asbg.backend.domain.queue.domain.QueueErrorCode;
 import com.asbg.backend.domain.queue.dto.response.QueueStatusResponse;
 import com.asbg.backend.domain.queue.repository.QueueRepository;
-import com.asbg.backend.domain.queue.repository.QueueRepository.StatusResult;
-import com.asbg.backend.domain.queue.repository.QueueRepository.EnterResult;
 import com.asbg.backend.domain.queue.repository.QueueRepository.CancelResult;
+import com.asbg.backend.domain.queue.repository.QueueRepository.EnterResult;
+import com.asbg.backend.domain.queue.repository.QueueRepository.StatusResult;
 import com.asbg.backend.global.config.SessionStoreConfig;
 import com.asbg.backend.global.exception.BusinessException;
 import com.asbg.backend.global.exception.ErrorCode;
@@ -49,14 +49,15 @@ public class QueueService {
         requireStillActive(memberId, sessionId);
         return QueueStatusResponse.waiting(enterResult.aheadCount());
     }
+
     /**
      * 현재 세션과 탭의 대기열 상태 조회
      * 대기 중이면 내 앞 대기 인원수 반환
      * 입장 가능하면 입장 토큰과 만료 시각 반환
      */
-    public QueueStatusResponse status(long memberId, String sessionId, String browserId){
+    public QueueStatusResponse status(long memberId, String sessionId, String browserId) {
         StatusResult result = queue.status(memberId, sessionId, normalizeBrowserId(browserId));
-        return switch (result.outcome()){
+        return switch (result.outcome()) {
             case WAITING -> QueueStatusResponse.waiting(result.aheadCount());
             case ADMITTED -> QueueStatusResponse.admitted(result.token(), result.expiresAt());
             case NOT_IN_QUEUE -> throw new BusinessException(QueueErrorCode.NOT_IN_QUEUE);

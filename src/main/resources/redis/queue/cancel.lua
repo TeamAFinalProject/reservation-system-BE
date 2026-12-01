@@ -15,7 +15,7 @@ if redis.call('exists', KEYS[1]) == 0 then
     return -1
 end
 
--- 저장된 세션과 탭이 요처오가 모두 일치할 때만 삭제
+-- 저장된 세션과 탭이 요청과 모두 일치할 때만 삭제
 local owner = redis.call('hget', KEYS[1], 'sid')
 local savedBrowserId = redis.call('hget', KEYS[1], 'browserId')
 if owner ~= ARGV[2] or savedBrowserId ~= ARGV[4] then

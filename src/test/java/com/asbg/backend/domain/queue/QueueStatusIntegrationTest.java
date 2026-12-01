@@ -31,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.data.redis.host=127.0.0.1",
         "spring.data.redis.port=${VALKEY_PORT:6379}",
+        "spring.data.redis.database=${QUEUE_TEST_VALKEY_DB:15}",
         "spring.datasource.url=jdbc:h2:mem:queue-status;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "app.queue.scheduler.enabled=false"
 })
@@ -83,6 +84,20 @@ class QueueStatusIntegrationTest {
         assertThat(data.path("admissionToken").isNull()).isTrue();
         assertThat(data.path("admissionExpiresAt").isNull()).isTrue();
         assertThat(redis.opsForZSet().score(QueueRedisKeys.HEARTBEAT, browser.member())).isGreaterThan(1.0);
+    }
+
+    @Test
+    @DisplayName("저장된 탭 ID가 비어 있으면 첫 조회를 보낸 탭에 대기 기록을 연결한다")
+    void bindsEmptyBrowserIdOnFirstStatusRequest() throws Exception {
+        Browser browser = new Browser().loggedIn();
+        browser.enter();
+        String waitingKey = QueueRedisKeys.waiting(browser.memberId);
+        redis.opsForHash().put(waitingKey, "browserId", "");
+
+        expect(browser.status(), 200, "COMMON_SUCCESS");
+
+        assertThat(redis.opsForHash().get(waitingKey, "browserId")).isEqualTo(browser.browserId);
+        expect(browser.send("GET", QUEUE, null, null, UUID.randomUUID().toString()), 409, "QUEUE_409_3");
     }
 
     @Test
