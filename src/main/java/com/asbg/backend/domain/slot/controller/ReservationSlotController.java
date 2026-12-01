@@ -1,45 +1,42 @@
 package com.asbg.backend.domain.slot.controller;
 
-import com.asbg.backend.domain.slot.domain.SlotErrorCode;
+import com.asbg.backend.domain.member.domain.MemberPrincipal;
+import com.asbg.backend.domain.queue.service.AdmissionTokenVerifier;
 import com.asbg.backend.domain.slot.dto.response.AvailableDatesResponse;
 import com.asbg.backend.domain.slot.dto.response.SlotsResponse;
 import com.asbg.backend.domain.slot.service.ReservationSlotService;
-import com.asbg.backend.global.exception.BusinessException;
 import com.asbg.backend.global.presentation.BaseResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
 
 @RestController
 @RequestMapping("/api/slots")
 @Profile("!smoke")
+@RequiredArgsConstructor
 public class ReservationSlotController {
     private static final String ADMISSION_TOKEN_HEADER = "X-Admission-Token";
 
     private final ReservationSlotService slots;
-
-    public ReservationSlotController(ReservationSlotService slots) {
-        this.slots = slots;
-    }
+    private final AdmissionTokenVerifier admissionTokenVerifier;
 
     @GetMapping("/dates")
     @Operation(summary = "예약 가능 날짜 조회", description = "로그인과 X-Admission-Token 헤더가 필요합니다.")
     @ApiResponse(responseCode = "200", description = "예약 가능 날짜 조회 성공", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "401", description = "COMMON_401 인증되지 않은 사용자")
-    @ApiResponse(responseCode = "403", description = "SLOT_403_1 입장 토큰이 없거나 유효하지 않음")
-    @ApiResponse(responseCode = "410", description = "SLOT_410_1 입장 토큰 만료 (대기열 연동 후 적용)")
+    @ApiResponse(responseCode = "403", description = "QUEUE_403_1 입장 토큰이 없거나 유효하지 않음, QUEUE_403_2 입장 토큰 만료")
     public ResponseEntity<BaseResponse<AvailableDatesResponse>> getAvailableDates(
-            @RequestHeader(name = ADMISSION_TOKEN_HEADER, required = false) String admissionToken) {
-        requireAdmissionToken(admissionToken);
+            @AuthenticationPrincipal MemberPrincipal principal,
+            @RequestHeader(name = ADMISSION_TOKEN_HEADER, required = false) String admissionToken
+    ) {
+        admissionTokenVerifier.verify(principal.memberId(), admissionToken);
         return ResponseEntity.ok(BaseResponse.success(slots.getAvailableDates()));
     }
 
@@ -49,20 +46,13 @@ public class ReservationSlotController {
     @ApiResponse(responseCode = "200", description = "예약 시간대 조회 성공", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", description = "COMMON_400 날짜 형식 오류 또는 date 누락")
     @ApiResponse(responseCode = "401", description = "COMMON_401 인증되지 않은 사용자")
-    @ApiResponse(responseCode = "403", description = "SLOT_403_1 입장 토큰이 없거나 유효하지 않음")
-    @ApiResponse(responseCode = "410", description = "SLOT_410_1 입장 토큰 만료 (대기열 연동 후 적용)")
+    @ApiResponse(responseCode = "403", description = "QUEUE_403_1 입장 토큰이 없거나 유효하지 않음, QUEUE_403_2 입장 토큰 만료")
     public ResponseEntity<BaseResponse<SlotsResponse>> getSlotsByDate(
+            @AuthenticationPrincipal MemberPrincipal principal,
             @RequestHeader(name = ADMISSION_TOKEN_HEADER, required = false) String admissionToken,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
-        requireAdmissionToken(admissionToken);
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date
+    ) {
+        admissionTokenVerifier.verify(principal.memberId(), admissionToken);
         return ResponseEntity.ok(BaseResponse.success(slots.getSlotsByDate(date)));
-    }
-
-    // 임시 검증: 입장 토큰 헤더가 있는지만 확인합니다.
-    // 토큰 유효성(403)과 만료(410) 검증은 대기열 입장 토큰 구현 후 연동합니다.
-    private void requireAdmissionToken(String admissionToken) {
-        if (admissionToken == null || admissionToken.isBlank()) {
-            throw new BusinessException(SlotErrorCode.ADMISSION_TOKEN_INVALID);
-        }
     }
 }
