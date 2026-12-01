@@ -28,6 +28,9 @@ app:
     admission-ttl: ${QUEUE_ADMISSION_TTL:5m}
     admission-grace: ${QUEUE_ADMISSION_GRACE:10m}
     admit-interval: ${QUEUE_ADMIT_INTERVAL:1s}
+    heartbeat-timeout: ${QUEUE_HEARTBEAT_TIMEOUT:5m}
+    heartbeat-cleanup-interval: ${QUEUE_HEARTBEAT_CLEANUP_INTERVAL:10s}
+    heartbeat-cleanup-batch-size: ${QUEUE_HEARTBEAT_CLEANUP_BATCH_SIZE:100}
     scheduler:
       enabled: ${QUEUE_SCHEDULER_ENABLED:true}
   cors:

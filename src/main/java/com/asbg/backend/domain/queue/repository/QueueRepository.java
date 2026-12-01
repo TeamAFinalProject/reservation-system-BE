@@ -50,6 +50,10 @@ public class QueueRepository {
     private static final RedisScript<Long> CANCEL =
             RedisScript.of(new ClassPathResource("redis/queue/cancel.lua"), Long.class);
 
+    // 하트비트가 만료된 대기자 정리 Valkey 스크립트
+    private static final RedisScript<Long> EXPIRE_WAITING =
+            RedisScript.of(new ClassPathResource("redis/queue/expire_waiting.lua"), Long.class);
+
     private final StringRedisTemplate redis;
 
     // 대기열 입장
@@ -182,6 +186,18 @@ public class QueueRepository {
             return CancelResult.ANOTHER_TAB_ACTIVE;
         }
         throw new IllegalStateException("알 수 없는 대기열 취소 결과 코드: " + result);
+    }
+
+    // 마지막 조회 시각이 만료된 회원을 대기 줄에서 제거
+    public long expireWaiting(Duration timeout, int batchSize) {
+        Long removed = redis.execute(
+                EXPIRE_WAITING,
+                List.of(QueueRedisKeys.LINE, QueueRedisKeys.HEARTBEAT),
+                Long.toString(timeout.toMillis()),
+                Integer.toString(batchSize),
+                QueueRedisKeys.WAITING_PREFIX
+        );
+        return removed;
     }
 
     // 대기 상태
