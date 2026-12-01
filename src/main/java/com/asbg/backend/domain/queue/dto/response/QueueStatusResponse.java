@@ -13,4 +13,7 @@ public record QueueStatusResponse(
     public static QueueStatusResponse waiting(long aheadCount) {
         return new QueueStatusResponse(aheadCount, false, null, null);
     }
+    public static QueueStatusResponse admitted(String token, Instant expiresAt){
+        return  new QueueStatusResponse(0, true, token, expiresAt);
+    }
 }
