@@ -46,6 +46,10 @@ public class QueueRepository {
     private static final RedisScript<List> STATUS =
             RedisScript.of(new ClassPathResource("redis/queue/status.lua"), List.class);
 
+    // 대기열 직접 취소 Valkey 스크립트
+    private static final RedisScript<Long> CANCEL =
+            RedisScript.of(new ClassPathResource("redis/queue/cancel.lua"), Long.class);
+
     private final StringRedisTemplate redis;
 
     // 대기열 입장
@@ -154,6 +158,32 @@ public class QueueRepository {
         };
     }
 
+    // 세션과 탭이 일치하면 대기, 입장 기록 제거
+    public CancelResult cancel(long memberId, String sessionId, String browserId){
+        Long result = redis.execute(
+                CANCEL,
+                List.of(
+                        QueueRedisKeys.waiting(memberId),
+                        QueueRedisKeys.LINE,
+                        QueueRedisKeys.HEARTBEAT,
+                        QueueRedisKeys.ADMITTED,
+                        QueueRedisKeys.admissionByMember(memberId)
+                ),
+                Long.toString(memberId), sessionId, QueueRedisKeys.ADMISSION_PREFIX, browserId
+        );
+
+        if(Long.valueOf(1).equals(result)){
+            return CancelResult.CANCELLED;
+        }
+        if(Long.valueOf(-1).equals(result)){
+            return CancelResult.NOT_IN_QUEUE;
+        }
+        if(Long.valueOf(-2).equals(result)){
+            return CancelResult.ANOTHER_TAB_ACTIVE;
+        }
+        throw new IllegalStateException("알 수 없는 대기열 취소 결과 코드: "+result);
+    }
+
     // 대기 상태
     public record EnterResult(boolean alreadyReserved, long aheadCount, String otherSessionId) {
         static final EnterResult REJECTED = new EnterResult(true, 0, null);
@@ -182,5 +212,9 @@ public class QueueRepository {
     // 상태 조회 결과
     // 대기 중이면 aheadCount를, 입장 가능하면 token과 expiresAt을 사용한다.
     public record StatusResult(StatusOutcome outcome, long aheadCount, String token, Instant expiresAt) {
+    }
+
+    public enum CancelResult{
+        CANCELLED, NOT_IN_QUEUE, ANOTHER_TAB_ACTIVE
     }
 }

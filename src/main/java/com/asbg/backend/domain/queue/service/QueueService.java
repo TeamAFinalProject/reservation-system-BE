@@ -6,6 +6,7 @@ import com.asbg.backend.domain.queue.dto.response.QueueStatusResponse;
 import com.asbg.backend.domain.queue.repository.QueueRepository;
 import com.asbg.backend.domain.queue.repository.QueueRepository.StatusResult;
 import com.asbg.backend.domain.queue.repository.QueueRepository.EnterResult;
+import com.asbg.backend.domain.queue.repository.QueueRepository.CancelResult;
 import com.asbg.backend.global.config.SessionStoreConfig;
 import com.asbg.backend.global.exception.BusinessException;
 import com.asbg.backend.global.exception.ErrorCode;
@@ -62,6 +63,21 @@ public class QueueService {
             case ANOTHER_TAB_ACTIVE -> throw new BusinessException(QueueErrorCode.ANOTHER_TAB_ACTIVE);
             case TOKEN_EXPIRED -> throw new BusinessException(QueueErrorCode.TOKEN_EXPIRED);
         };
+    }
+
+    /**
+     * 현재 세션과 탭의 대기열 기록 취소
+     * 이미 입장한 회원은 토큰을 회수하고 입장 자리 반환
+     */
+    public void cancel(long memberId, String sessionId, String browserId) {
+        CancelResult result = queue.cancel(memberId, sessionId, normalizeBrowserId(browserId));
+        switch (result) {
+            case CANCELLED -> {
+                return;
+            }
+            case NOT_IN_QUEUE -> throw new BusinessException(QueueErrorCode.NOT_IN_QUEUE);
+            case ANOTHER_TAB_ACTIVE -> throw new BusinessException(QueueErrorCode.ANOTHER_TAB_ACTIVE);
+        }
     }
 
     /**
