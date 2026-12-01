@@ -1,5 +1,6 @@
 package com.asbg.backend.domain.queue.service;
 
+import com.asbg.backend.domain.member.event.SessionLogoutEvent;
 import com.asbg.backend.domain.member.event.SessionReplacementEvent;
 import com.asbg.backend.domain.queue.repository.QueueRepository;
 import com.asbg.backend.global.config.SessionStoreConfig;
@@ -25,5 +26,11 @@ public class QueueSessionEventListener {
     @EventListener
     public void onSessionReplaced(SessionReplacementEvent event) {
         queue.leave(event.memberId(), event.replacedSessionId());
+    }
+
+    // 종료된 세션의 기록만 정리해 늦게 도착한 이벤트로부터 새 세션의 대기 기록을 보호
+    @EventListener
+    public void onSessionLoggedOut(SessionLogoutEvent event) {
+        queue.leave(event.memberId(), event.sessionId());
     }
 }
