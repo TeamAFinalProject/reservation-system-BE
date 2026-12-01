@@ -71,6 +71,12 @@ public class Reservation {
         this.confirmedAt = confirmedAt;
     }
 
+    // 취소 시각은 호출하는 쪽이 서비스 Clock(한국 시간)으로 만들어 넘깁니다.
+    public void cancel(LocalDateTime cancelledAt) {
+        this.status = ReservationStatus.CANCELLED;
+        this.cancelledAt = cancelledAt;
+    }
+
     public Long getReservationId() {
         return reservationId;
     }

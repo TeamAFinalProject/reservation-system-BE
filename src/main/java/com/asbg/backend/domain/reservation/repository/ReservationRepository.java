@@ -5,8 +5,10 @@ import com.asbg.backend.domain.reservation.domain.ReservationStatus;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface ReservationRepository extends JpaRepository<Reservation, Long> {
     // 내 예약 조회용: 슬롯을 함께 읽어 N+1 문제를 막고, 최근에 만든 예약부터 보여줍니다.
@@ -22,4 +24,8 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
     // 확정용: 예약번호 순번. DB에 reservation_number_seq 시퀀스가 있어야 합니다. (운영 DDL에 추가 필요)
     @Query(value = "SELECT nextval('reservation_number_seq')", nativeQuery = true)
     long nextReservationSequence();
+
+    // 취소용: 예약이 속한 시간대 ID만 읽습니다. (슬롯 락을 잡은 뒤에 예약 엔티티를 읽기 위해, 엔티티를 먼저 불러오지 않습니다)
+    @Query("select r.slot.slotId from Reservation r where r.reservationId = :reservationId")
+    Optional<Long> findSlotIdByReservationId(@Param("reservationId") Long reservationId);
 }

@@ -32,6 +32,11 @@ public class QueueRepository {
         redis.opsForValue().set(QueueRedisKeys.reserved(memberId), "1");
     }
 
+    // 예약 완료 표시 해제 (예약이 취소되면 다시 대기열에 들어올 수 있음)
+    public void clearReserved(long memberId) {
+        redis.delete(QueueRedisKeys.reserved(memberId));
+    }
+
     // 대기열 이탈 Valkey 스크립트
     private static final RedisScript<Long> LEAVE =
             RedisScript.of(new ClassPathResource("redis/queue/leave.lua"), Long.class);

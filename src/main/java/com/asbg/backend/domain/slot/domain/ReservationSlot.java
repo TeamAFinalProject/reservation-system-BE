@@ -67,4 +67,7 @@ public class ReservationSlot {
     public void close(){
         this.isAvailable = false;
     }
+
+    // 취소로 자리가 나면 다시 예약을 받도록 엽니다.
+    public void reopen(){ this.isAvailable = true; }
 }
