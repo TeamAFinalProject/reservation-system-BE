@@ -112,8 +112,8 @@ class QueueCancelIntegrationTest {
     }
 
     @Test
-    @DisplayName("상태 조회와 취소가 다시 생성되지 않는다")
-    void concurrentStatusDoesNotRestoreCancelledWaiting겹쳐도 취소된 대기 기록은 Record() throws Exception {
+    @DisplayName("상태 조회와 취소가 겹쳐도 취소된 대기 기록은 다시 생성되지 않는다")
+    void concurrentStatusDoesNotRestoreCancelledWaitingRecord() throws Exception {
         Browser browser = new Browser().loggedIn();
         browser.enter();
         String csrf = browser.csrf();
