@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -111,6 +112,53 @@ class QueueCancelIntegrationTest {
     }
 
     @Test
+    @DisplayName("상태 조회와 취소가 다시 생성되지 않는다")
+    void concurrentStatusDoesNotRestoreCancelledWaiting겹쳐도 취소된 대기 기록은 Record() throws Exception {
+        Browser browser = new Browser().loggedIn();
+        browser.enter();
+        String csrf = browser.csrf();
+
+        var status = browser.sendAsync("GET", QUEUE, null, null, browser.browserId);
+        var cancel = browser.sendAsync("DELETE", QUEUE, null, csrf, browser.browserId);
+
+        expect(cancel.join(), 200, "COMMON_SUCCESS");
+        var statusResponse = status.join();
+        if (statusResponse.statusCode() == 200) {
+            expect(statusResponse, 200, "COMMON_SUCCESS");
+        } else {
+            expect(statusResponse, 404, "QUEUE_404_1");
+        }
+        assertThat(redis.hasKey(QueueRedisKeys.waiting(browser.memberId))).isFalse();
+        assertThat(redis.opsForZSet().rank(QueueRedisKeys.LINE, browser.member())).isNull();
+        assertThat(redis.opsForZSet().score(QueueRedisKeys.HEARTBEAT, browser.member())).isNull();
+        expect(browser.status(), 404, "QUEUE_404_1");
+    }
+
+    @Test
+    @DisplayName("입장 후 다른 탭에서 취소하면 토큰과 입장 자리를 유지한다")
+    void preservesAdmissionWhenCancellationComesFromAnotherTab() throws Exception {
+        Browser admitted = new Browser().loggedIn();
+        admitted.enter();
+        scheduler.admitWaitingMembers();
+        String memberTokenKey = QueueRedisKeys.admissionByMember(admitted.memberId);
+        String token = redis.opsForValue().get(memberTokenKey);
+        assertThat(token).isNotBlank();
+        Double admittedScore = redis.opsForZSet().score(QueueRedisKeys.ADMITTED, admitted.member());
+        assertThat(admittedScore).isNotNull();
+        Browser next = new Browser().loggedIn();
+        next.enter();
+
+        expect(admitted.cancel(UUID.randomUUID().toString()), 409, "QUEUE_409_3");
+        scheduler.admitWaitingMembers();
+
+        assertThat(redis.opsForValue().get(memberTokenKey)).isEqualTo(token);
+        assertThat(redis.hasKey(QueueRedisKeys.admission(token))).isTrue();
+        assertThat(redis.opsForZSet().score(QueueRedisKeys.ADMITTED, admitted.member())).isEqualTo(admittedScore);
+        assertThat(redis.opsForZSet().rank(QueueRedisKeys.LINE, next.member())).isZero();
+        assertThat(redis.hasKey(QueueRedisKeys.admissionByMember(next.memberId))).isFalse();
+    }
+
+    @Test
     @DisplayName("입장 후 취소하면 토큰이 회수되고 다음 대기자가 입장한다")
     void reclaimsTokenAndReleasesAdmissionSlot() throws Exception {
         Browser admitted = new Browser().loggedIn();
@@ -183,6 +231,15 @@ class QueueCancelIntegrationTest {
 
         HttpResponse<String> send(String method, String path, String payload, String csrf, String browserId)
                 throws Exception {
+            return client.send(request(method, path, payload, csrf, browserId), HttpResponse.BodyHandlers.ofString());
+        }
+
+        CompletableFuture<HttpResponse<String>> sendAsync(
+                String method, String path, String payload, String csrf, String browserId) {
+            return client.sendAsync(request(method, path, payload, csrf, browserId), HttpResponse.BodyHandlers.ofString());
+        }
+
+        private HttpRequest request(String method, String path, String payload, String csrf, String browserId) {
             var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                     .timeout(Duration.ofSeconds(10));
             if (csrf != null) {
@@ -195,7 +252,7 @@ class QueueCancelIntegrationTest {
                 builder.header("Content-Type", "application/json");
             }
             var body = payload == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(payload);
-            return client.send(builder.method(method, body).build(), HttpResponse.BodyHandlers.ofString());
+            return builder.method(method, body).build();
         }
     }
 }
