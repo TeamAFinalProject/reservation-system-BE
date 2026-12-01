@@ -2,6 +2,7 @@ package com.asbg.backend.domain.reservation.controller;
 
 import com.asbg.backend.domain.member.domain.Member;
 import com.asbg.backend.domain.member.domain.MemberPrincipal;
+import com.asbg.backend.domain.reservation.domain.ReservationStatus;
 import com.asbg.backend.domain.reservation.dto.response.MyReservationsResponse;
 import com.asbg.backend.domain.reservation.dto.response.MyReservationsResponse.ReservationResponse;
 import com.asbg.backend.domain.slot.domain.ReservationSlot;
@@ -186,9 +187,9 @@ class ReservationControllerTest {
         assertThat(content.path("examples").values())
                 .extracting(example -> example.path("value"))
                 .containsExactly(serialized(BaseResponse.success(new MyReservationsResponse(List.of(
-                        new ReservationResponse(152L, "20261201000152", "CONFIRMED",
+                        new ReservationResponse(152L, "20261201000152", ReservationStatus.CONFIRMED,
                                 LocalDateTime.of(2026, 12, 1, 10, 0), LocalDateTime.of(2026, 12, 1, 11, 0), null),
-                        new ReservationResponse(125L, "20261120000125", "CANCELLED",
+                        new ReservationResponse(125L, "20261120000125", ReservationStatus.CANCELLED,
                                 LocalDateTime.of(2026, 12, 2, 13, 0), LocalDateTime.of(2026, 12, 2, 14, 0),
                                 LocalDateTime.of(2026, 11, 21, 15, 30)))))));
         assertThat(docs.path("components").path("schemas").path("ReservationResponse")

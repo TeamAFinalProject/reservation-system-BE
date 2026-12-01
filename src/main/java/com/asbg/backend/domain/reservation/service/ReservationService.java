@@ -29,7 +29,7 @@ public class ReservationService {
         return new ReservationResponse(
                 reservation.getReservationId(),
                 reservation.getReservationNumber(),
-                reservation.getStatus().name(),
+                reservation.getStatus(),
                 reservation.getSlot().getStartAt(),
                 reservation.getSlot().getEndAt(),
                 reservation.getCancelledAt());
