@@ -27,6 +27,11 @@ public class QueueRepository {
     private static final RedisScript<List> ENTER =
             RedisScript.of(new ClassPathResource("redis/queue/enter.lua"), List.class);
 
+    // 예약 완료 표시 (이후 대기열 진입은 거부됨). 예약 취소 때 이 키를 지우는 것은 취소 담당이 추가
+    public void markReserved(long memberId) {
+        redis.opsForValue().set(QueueRedisKeys.reserved(memberId), "1");
+    }
+
     // 대기열 이탈 Valkey 스크립트
     private static final RedisScript<Long> LEAVE =
             RedisScript.of(new ClassPathResource("redis/queue/leave.lua"), Long.class);

@@ -5,6 +5,10 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
+import java.util.Optional;
+
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -23,4 +27,9 @@ public interface ReservationSlotRepository extends JpaRepository<ReservationSlot
     // 특정 날짜의 시간대용: start 이상, end 미만에 시작하는 시간대 (시작 시각 순)
     List<ReservationSlot> findAllByStartAtGreaterThanEqualAndStartAtLessThanOrderByStartAtAsc(
             LocalDateTime start, LocalDateTime end);
+
+    // 확정용: 같은 시간대의 동시 확정이 순서대로 처리되도록 슬롯 행을 잠그고 읽습니다.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select slot from ReservationSlot slot where slot.slotId = :slotId")
+    Optional<ReservationSlot> findLockedById(@Param("slotId") Long slotId);
 }
