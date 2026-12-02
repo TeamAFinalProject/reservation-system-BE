@@ -8,7 +8,9 @@ import com.asbg.backend.domain.reservation.domain.ReservationErrorCode;
 import com.asbg.backend.domain.reservation.domain.ReservationStatus;
 import com.asbg.backend.domain.reservation.dto.response.MyReservationsResponse;
 import com.asbg.backend.domain.reservation.dto.response.MyReservationsResponse.ReservationResponse;
+import com.asbg.backend.domain.reservation.dto.response.ReservationCancelResponse;
 import com.asbg.backend.domain.reservation.dto.response.ReservationConfirmResponse;
+import com.asbg.backend.domain.reservation.event.ReservationCancelledEvent;
 import com.asbg.backend.domain.reservation.event.ReservationConfirmedEvent;
 import com.asbg.backend.domain.reservation.repository.ReservationRepository;
 import com.asbg.backend.domain.slot.domain.ReservationSlot;
@@ -20,10 +22,6 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import com.asbg.backend.domain.reservation.dto.response.ReservationCancelResponse;
-import com.asbg.backend.domain.reservation.event.ReservationCancelledEvent;
-
 
 import java.time.Clock;
 import java.time.LocalDateTime;
