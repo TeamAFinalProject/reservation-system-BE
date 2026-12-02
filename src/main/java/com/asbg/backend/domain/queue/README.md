@@ -20,10 +20,10 @@
 | 대기열 진입 API, 단일 세션 정책, 세션 교체 시 기록 삭제 | 진입 담당           | 완료 |
 | 입장 스케줄러와 토큰 발급                               | 진입 담당           | 완료 |
 | 입장 토큰 검증기(AdmissionTokenVerifier), 슬롯 API 연동 | 진입 담당           | 완료 |
-| 대기열 상태 조회 API (heartbeat 갱신 포함)              | 상태 조회·취소 담당 | 예정 |
-| 대기열 취소 API                                         | 상태 조회·취소 담당 | 예정 |
-| 로그아웃에 따른 대기열 정리                             | 상태 조회·취소 담당 | 예정 |
-| 하트비트 만료에 따른 대기열 정리 (5분)                  | 상태 조회·취소 담당 | 예정 |
+| 대기열 상태 조회 API (heartbeat 갱신 포함)              | 상태 조회·취소 담당 | 완료 |
+| 대기열 취소 API                                         | 상태 조회·취소 담당 | 완료 |
+| 로그아웃에 따른 대기열 정리                             | 상태 조회·취소 담당 | 완료 |
+| 하트비트 만료에 따른 대기열 정리 (5분)                  | 상태 조회·취소 담당 | 완료 |
 | 예약 확정, 예약 조회, 예약 취소                         | 예약 담당           | 예정 |
 
 공유 파일은 QueueController, QueueService, QueueRepository, QueueRedisKeys, QueueErrorCode, QueueStatusResponse다.
@@ -85,25 +85,23 @@ keepUntil은 expiresAt + grace(10분)다. 토큰이 만료된 뒤에도 키를 �
 leave.lua는 QueueRepository.leave(memberId, sessionId)로 호출한다. 세션 교체 때 이미 쓰고 있고 취소, 로그아웃, 하트비트 정리에도 재사용할 수 있다.
 다만 sid만 확인하고 browserId는 보지 않는다. 취소 API에서 재사용한다면 탭 검사는 API 쪽에서 해야 한다.
 
-## 6. 대기열 취소 작업 메모
+## 6. 대기열 취소 및 정리
+
+### 직접 취소
+
+- `DELETE /api/queue`는 cancel.lua에서 세션 ID와 탭 ID를 확인하고 대기 기록을 삭제한다.
+- 이미 입장한 회원은 토큰을 회수하고 입장 자리를 반환한다.
 
 ### 로그아웃에 따른 정리
 
-1. 현재 로그아웃은 MemberSessionService.logout이 처리하고 대기열에는 아무것도 하지 않는다.
-2. 세션 교체와 같은 방식을 권한다. member 도메인에서 로그아웃 이벤트(예: memberId, sessionId)를 발행하고 queue 쪽 QueueSessionEventListener에 리스너를 추가해
-   leave를 호출한다.
-   member 도메인이 queue를 직접 의존하지 않게 하기 위해서다. SessionReplacementEvent와 그 발행 코드가 참고 예시다.
-3. 이벤트 발행은 세션 해제 뒤에 일어나므로 리스너가 실패해도 로그아웃을 되돌리면 안 된다. 실패하면 경고 로그만 남긴다. 남은 기록은 하트비트 정리가 회수한다.
-4. 탈퇴는 내부에서 logout을 호출하므로 로그아웃 이벤트로 함께 처리된다.
-5. 옛 세션의 로그아웃이 새 세션의 대기를 지우면 안 된다. leave가 sid를 확인하므로 그대로 쓰면 지켜진다.
+- MemberSessionService는 세션을 해제한 뒤 SessionLogoutEvent를 발행한다.
+- QueueSessionEventListener는 종료된 세션 ID로 leave.lua를 호출한다. 저장된 세션 ID가 일치할 때만 정리하므로, 이전 세션의 이벤트가 늦게 도착해도 새 세션의 대기 기록은 유지된다.
+- 후속 정리에 실패하면 경고 로그를 남기고 로그아웃은 완료한다. 남은 대기 기록은 하트비트 만료 정리가, 입장 기록은 토큰 만료 처리가 회수한다.
 
 ### 하트비트 만료에 따른 정리
 
-1. 5분 동안 폴링이 없는 대기자를 정리하는 스케줄러다. 설정값은 app.queue.heartbeat-timeout: 5m를 제안한다.
-2. heartbeat에서 score가 (지금 − 5분) 이하인 회원을 찾아 line, heartbeat에서 빼고 waiting을 지운다. 기준 시각은 Lua 안의 Valkey TIME이다.
-3. 한 번에 처리할 인원에 상한을 두는 것을 권한다(ZRANGEBYSCORE ... LIMIT). 많이 쌓였을 때 스크립트 하나가 Valkey를 오래 붙잡지 않게 하기 위해서다.
-4. 입장 스케줄러와 같은 패턴을 쓰면 된다. QueueAdmissionScheduler와 SchedulingConfig(app.queue.scheduler.enabled로 테스트에서 끔)를 참고한다.
-5. 로그아웃 이벤트 처리가 실패했거나 세션이 유휴 시간 만료로 사라진 경우도 이 정리가 최종적으로 회수한다.
+- 마지막 조회 후 5분이 지난 대기자를 기본 10초마다, 한 번에 최대 100명씩 오래된 순서로 정리한다.
+- expire_waiting.lua는 Valkey 시각으로 만료를 판정하고 실행 시점에도 줄에 있는 회원의 대기 기록을 삭제한다. 이미 입장한 회원의 토큰과 입장 자리는 유지한다.
 
 ## 7. 입장 토큰 검증 메모
 
@@ -139,4 +137,7 @@ NOT_IN_QUEUE(404)는 상태 조회와 취소에서만 쓰므로 해당 담당이
 | admission-ttl      | 5m     | 입장 토큰 유효 시간                        |
 | admission-grace    | 10m    | 만료 후 토큰 키를 남겨 두는 시간           |
 | admit-interval     | 1s     | 입장 스케줄러 실행 간격                    |
+| heartbeat-timeout  | 5m     | 마지막 조회 후 대기가 만료되기까지의 시간  |
+| heartbeat-cleanup-interval | 10s | 하트비트 만료 정리 스케줄러 실행 간격 |
+| heartbeat-cleanup-batch-size | 100 | 한 번의 정리에서 확인하는 최대 인원 |
 | scheduler.enabled  | true   | 스케줄러 사용 여부 (테스트 프로필은 false) |

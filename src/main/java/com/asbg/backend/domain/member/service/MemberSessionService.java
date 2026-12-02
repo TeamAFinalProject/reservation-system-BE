@@ -5,6 +5,7 @@ import com.asbg.backend.domain.member.domain.MemberErrorCode;
 import com.asbg.backend.domain.member.domain.MemberPrincipal;
 import com.asbg.backend.domain.member.dto.request.CredentialsRequest;
 import com.asbg.backend.domain.member.dto.response.MemberResponse;
+import com.asbg.backend.domain.member.event.SessionLogoutEvent;
 import com.asbg.backend.domain.member.event.SessionReplacementEvent;
 import com.asbg.backend.domain.member.repository.MemberRepository;
 import com.asbg.backend.global.config.SessionStoreConfig;
@@ -168,6 +169,13 @@ public class MemberSessionService {
         // Revocation precedes invalidation so a stale, in-flight write cannot restore authentication.
         activeSessions.release(principal.memberId(), sessionId);
         logoutHandler.logout(request, response, SecurityContextHolder.getContext().getAuthentication());
+        // 세션 해제 후 대기열 정리 이벤트 발행
+        // 후속 정리에 실패해도 로그아웃은 완료된 상태 유지
+        try {
+            eventPublisher.publishEvent(new SessionLogoutEvent(principal.memberId(), sessionId));
+        } catch (RuntimeException e) {
+            log.warn("로그아웃 후속 처리 실패 ({})", e.getClass().getSimpleName());
+        }
     }
 
     @Transactional

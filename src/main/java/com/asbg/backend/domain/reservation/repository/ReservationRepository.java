@@ -25,7 +25,14 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
     @Query(value = "SELECT nextval('reservation_number_seq')", nativeQuery = true)
     long nextReservationSequence();
 
-    // 취소용: 예약이 속한 시간대 ID만 읽습니다. (슬롯 락을 잡은 뒤에 예약 엔티티를 읽기 위해, 엔티티를 먼저 불러오지 않습니다)
-    @Query("select r.slot.slotId from Reservation r where r.reservationId = :reservationId")
-    Optional<Long> findSlotIdByReservationId(@Param("reservationId") Long reservationId);
-}
+    // 취소용: 예약의 소유자와 시간대 ID만 읽습니다.
+    // 소유자를 먼저 확인해 남의 예약 번호로 슬롯 락을 잡는 일을 막고, 락을 잡은 뒤에 예약 엔티티를 읽기 위해 엔티티는 불러오지 않습니다.
+    @Query("select r.member.memberId as memberId, r.slot.slotId as slotId "
+            + "from Reservation r where r.reservationId = :reservationId")
+    Optional<ReservationOwnerSlot> findOwnerAndSlotById(@Param("reservationId") Long reservationId);
+
+    interface ReservationOwnerSlot {
+        Long getMemberId();
+
+        Long getSlotId();
+    }}
