@@ -63,4 +63,8 @@ public class ReservationSlot {
         return isAvailable;
     }
 
+    // 정원이 차면 예약 마감으로 표시합니다. (취소로 자리가 나면 취소 쪽에서 다시 열어야 합니다)
+    public void close(){
+        this.isAvailable = false;
+    }
 }
