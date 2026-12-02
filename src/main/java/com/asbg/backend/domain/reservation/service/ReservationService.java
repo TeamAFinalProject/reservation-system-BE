@@ -8,7 +8,9 @@ import com.asbg.backend.domain.reservation.domain.ReservationErrorCode;
 import com.asbg.backend.domain.reservation.domain.ReservationStatus;
 import com.asbg.backend.domain.reservation.dto.response.MyReservationsResponse;
 import com.asbg.backend.domain.reservation.dto.response.MyReservationsResponse.ReservationResponse;
+import com.asbg.backend.domain.reservation.dto.response.ReservationCancelResponse;
 import com.asbg.backend.domain.reservation.dto.response.ReservationConfirmResponse;
+import com.asbg.backend.domain.reservation.event.ReservationCancelledEvent;
 import com.asbg.backend.domain.reservation.event.ReservationConfirmedEvent;
 import com.asbg.backend.domain.reservation.repository.ReservationRepository;
 import com.asbg.backend.domain.slot.domain.ReservationSlot;
@@ -33,6 +35,9 @@ public class ReservationService {
     private static final String CONFIRMED_MEMBER_INDEX = "uk_reservation_confirmed_member";
     private static final String UNIQUE_VIOLATION_SQL_STATE = "23505";
 
+    // 예약번호 순번은 6자리까지 (이용일 8자리 + 순번 6자리 = 14자리)
+    private static final long MAX_RESERVATION_SEQUENCE = 999_999L;
+
     private final ReservationRepository reservations;
     private final ReservationSlotRepository slots;
     private final MemberRepository members;
@@ -56,11 +61,8 @@ public class ReservationService {
                 .toList());
     }
 
-    /**
-     * 예약 확정 (입장 토큰 검증은 컨트롤러에서 끝낸 뒤 호출)
-     *
-     * @param sessionId 확정 요청 세션 ID (확정 뒤 이 세션의 대기열 기록을 정리하는 데 사용)
-     */
+    // 예약 확정 (입장 토큰 검증은 컨트롤러에서 끝낸 뒤 호출)
+    // @param sessionId: 확정 요청 세션 ID (확정 뒤 이 세션의 대기열 기록을 정리하는 데 사용)
     @Transactional
     public ReservationConfirmResponse confirm(long memberId, long slotId, String sessionId) {
         // 같은 시간대로 동시에 들어온 요청이 정원을 넘지 않도록 슬롯 행을 잠그고 시작합니다.
@@ -96,9 +98,53 @@ public class ReservationService {
                 slot.getEndAt());
     }
 
-    // 예약번호 순번은 6자리까지 (이용일 8자리 + 순번 6자리 = 14자리)
-    private static final long MAX_RESERVATION_SEQUENCE = 999_999L;
+    // 예약 취소 (본인 예약만, 이용 시작 전까지만 가능)
+    // 취소 가능 시점 정책은 팀 검토 중
+    // 시점 검사는 이 메서드의 한 곳에만 둡니다.
+    @Transactional
+    public ReservationCancelResponse cancel(long memberId, long reservationId) {
+        // 본인 예약인지 먼저 확인합니다. (남의 예약 번호로 호출해도 슬롯 락을 잡지 않도록)
+        ReservationRepository.ReservationOwnerSlot target = reservations.findOwnerAndSlotById(reservationId)
+                .orElseThrow(() -> new BusinessException(ReservationErrorCode.RESERVATION_NOT_FOUND));
+        if (target.getMemberId() != memberId) {
+            throw new BusinessException(ReservationErrorCode.NOT_RESERVATION_OWNER);
+        }
 
+        Long slotId = target.getSlotId();
+        // 확정과 같은 슬롯 락을 잡아 확정·취소가 정원 계산을 엇갈리게 하지 않도록 합니다.
+        // 같은 예약의 동시 취소도 여기서 직렬화되며, 예약 엔티티는 락을 잡은 뒤에 읽으므로 최신 상태를 봅니다.
+        ReservationSlot slot = slots.findLockedById(slotId)
+                .orElseThrow(() -> new BusinessException(ReservationErrorCode.SLOT_NOT_FOUND));
+        Reservation reservation = reservations.findById(reservationId)
+                .orElseThrow(() -> new BusinessException(ReservationErrorCode.RESERVATION_NOT_FOUND));
+
+        if (reservation.getStatus() == ReservationStatus.CANCELLED) {
+            throw new BusinessException(ReservationErrorCode.ALREADY_CANCELLED);
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (!slot.getStartAt().isAfter(now)) {
+            throw new BusinessException(ReservationErrorCode.CANCEL_NOT_ALLOWED);
+        }
+
+        // 정원이 차서 닫혔던 시간대만 다시 엽니다. (다른 이유로 닫힌 시간대는 건드리지 않음)
+        long confirmedCount = reservations.countBySlotSlotIdAndStatus(slotId, ReservationStatus.CONFIRMED);
+        reservation.cancel(now);
+        if (!slot.isAvailable() && confirmedCount >= slot.getCapacity()) {
+            slot.reopen();
+        }
+
+        // 예약 완료 표시 해제는 커밋이 끝난 뒤 queue 쪽 리스너가 처리합니다.
+        eventPublisher.publishEvent(new ReservationCancelledEvent(memberId));
+
+        return new ReservationCancelResponse(
+                reservation.getReservationId(),
+                reservation.getReservationNumber(),
+                reservation.getStatus(),
+                reservation.getCancelledAt());
+    }
+
+    // 예약번호: 이용일(yyyyMMdd) + 시퀀스 6자리 (예: 20261201000152)
+    // 날짜 기준(이용일/확정일)이 바뀌면 여기만 고치면 됩니다.
     private String nextReservationNumber(ReservationSlot slot) {
         String date = slot.getStartAt().toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE);
         long sequence = reservations.nextReservationSequence();

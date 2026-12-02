@@ -4,6 +4,7 @@ import com.asbg.backend.domain.member.domain.MemberPrincipal;
 import com.asbg.backend.domain.queue.service.AdmissionTokenVerifier;
 import com.asbg.backend.domain.reservation.dto.request.ReservationConfirmRequest;
 import com.asbg.backend.domain.reservation.dto.response.MyReservationsResponse;
+import com.asbg.backend.domain.reservation.dto.response.ReservationCancelResponse;
 import com.asbg.backend.domain.reservation.dto.response.ReservationConfirmResponse;
 import com.asbg.backend.domain.reservation.service.ReservationService;
 import com.asbg.backend.global.presentation.BaseResponse;
@@ -22,12 +23,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/reservations")
@@ -102,5 +98,24 @@ public class ReservationController {
     public BaseResponse<MyReservationsResponse> getMyReservations(
             @AuthenticationPrincipal MemberPrincipal principal) {
         return BaseResponse.success(reservations.getMyReservations(principal.memberId()));
+    }
+
+    @DeleteMapping("/{reservationId}")
+    @Operation(summary = "예약 취소", description = "로그인과 X-CSRF-TOKEN 헤더가 필요합니다. "
+            + "본인의 예약만 이용 시작 전까지 취소할 수 있으며, 취소하면 같은 회원이 다시 예약할 수 있습니다.")
+    @SecurityRequirement(name = "sessionCookie")
+    @Parameter(name = "X-CSRF-TOKEN", in = ParameterIn.HEADER, required = true, description = "CSRF 토큰")
+    @ApiResponse(responseCode = "200", description = "예약 취소 성공", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", ref = "#/components/responses/InvalidInput")
+    @ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized")
+    @ApiResponse(responseCode = "403", description = "RESERVATION_403_1 본인의 예약이 아님, COMMON_403 CSRF 토큰 오류")
+    @ApiResponse(responseCode = "404", description = "RESERVATION_404_2 존재하지 않는 예약")
+    @ApiResponse(responseCode = "409", description = "RESERVATION_409_2 이미 취소된 예약, "
+            + "RESERVATION_409_3 이용이 시작되어 취소할 수 없음")
+    @ApiResponse(responseCode = "500", description = "COMMON_500 서버 내부 오류")
+    public BaseResponse<ReservationCancelResponse> cancel(
+            @AuthenticationPrincipal MemberPrincipal principal,
+            @Parameter(description = "취소할 예약 식별 ID", example = "152") @PathVariable Long reservationId) {
+        return BaseResponse.success(reservations.cancel(principal.memberId(), reservationId));
     }
 }
