@@ -96,11 +96,17 @@ public class ReservationService {
                 slot.getEndAt());
     }
 
-    // 예약번호: 이용일(yyyyMMdd) + 시퀀스 6자리 (예: 20261201000152)
-    // 날짜 기준(이용일/확정일)이 바뀌면 여기만 고치면 됩니다.
+    // 예약번호 순번은 6자리까지 (이용일 8자리 + 순번 6자리 = 14자리)
+    private static final long MAX_RESERVATION_SEQUENCE = 999_999L;
+
     private String nextReservationNumber(ReservationSlot slot) {
         String date = slot.getStartAt().toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE);
-        return date + String.format("%06d", reservations.nextReservationSequence());
+        long sequence = reservations.nextReservationSequence();
+        if (sequence > MAX_RESERVATION_SEQUENCE) {
+            // 순번이 6자리를 넘으면 예약번호 형식이 달라지므로 조용히 넘기지 않고 실패시킵니다. (트랜잭션 롤백)
+            throw new IllegalStateException("예약번호 순번이 6자리 한도를 넘었습니다. sequence=" + sequence);
+        }
+        return date + String.format("%06d", sequence);
     }
 
     // 확인과 저장 사이에 같은 회원의 다른 확정 요청이 끼어들면 DB의 부분 유니크 인덱스가 막아 줍니다.
