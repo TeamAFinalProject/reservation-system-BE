@@ -15,3 +15,11 @@ spring:
   jpa:
     hibernate:
       ddl-auto: none # 운영에서는 자동 스키마 변경에 의존하지 않음
+
+app:
+  valkey:
+    iam:
+      enabled: ${VALKEY_IAM_AUTH_ENABLED:false}
+      username: ${VALKEY_USERNAME:default.iam-user}
+      replication-group-id: ${VALKEY_REPLICATION_GROUP_ID:teama-valkey-prod}
+      region: ${AWS_REGION:ap-northeast-2}
