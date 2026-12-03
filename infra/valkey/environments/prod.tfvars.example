@@ -1,0 +1,9 @@
+# Fill in the engine version, node type, and failover choice before planning.
+# engine_version   = "..."
+# node_type        = "..."
+# multi_az_enabled = true
+
+ecs_task_security_group_ids = [
+  "sg-03f223b3c785009dd",
+  # Add the Queue API and Admission Worker groups if they use distinct IDs.
+]

@@ -1,0 +1,6 @@
+bucket              = "<approved-state-bucket>"
+key                 = "reservation-system/valkey/prod/terraform.tfstate"
+region              = "ap-northeast-2"
+allowed_account_ids = ["109729968560"]
+encrypt             = true
+use_lockfile        = true
