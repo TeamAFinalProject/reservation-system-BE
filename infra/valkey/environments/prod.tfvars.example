@@ -1,9 +1,6 @@
-# Fill in the engine version, node type, and failover choice before planning.
-# engine_version   = "..."
-# node_type        = "..."
-# multi_az_enabled = true
+engine_version   = "8.1"
+node_type        = "cache.t4g.small"
+multi_az_enabled = false
 
-ecs_task_security_group_ids = [
-  "sg-03f223b3c785009dd",
-  # Add the Queue API and Admission Worker groups if they use distinct IDs.
-]
+# Booking API, Queue API, and Admission Worker share this ECS task security group.
+ecs_task_security_group_ids = ["sg-03f223b3c785009dd"]

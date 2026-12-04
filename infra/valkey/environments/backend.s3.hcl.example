@@ -1,4 +1,4 @@
-bucket              = "<approved-state-bucket>"
+bucket              = "teama-terraform-state-109729968560-ap-northeast-2"
 key                 = "reservation-system/valkey/prod/terraform.tfstate"
 region              = "ap-northeast-2"
 allowed_account_ids = ["109729968560"]
