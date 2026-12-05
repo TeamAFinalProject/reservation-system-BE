@@ -1,0 +1,6 @@
+engine_version   = "8.1"
+node_type        = "cache.t4g.small"
+multi_az_enabled = false
+
+# Booking API, Queue API, and Admission Worker share this ECS task security group.
+ecs_task_security_group_ids = ["sg-03f223b3c785009dd"]
