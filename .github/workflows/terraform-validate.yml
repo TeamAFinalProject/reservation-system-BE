@@ -5,6 +5,10 @@ on:
     branches: [develop, main]
     paths:
       - 'infra/ecs/**'
+      - 'infra/booking-endpoints/**'
+      - 'infra/cloudfront/**'
+      - 'infra/terraform-state/**'
+      - 'infra/valkey/**'
       - '.github/workflows/terraform-validate.yml'
 
 permissions:
@@ -13,9 +17,13 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [booking-endpoints, cloudfront, ecs, terraform-state, valkey]
     defaults:
       run:
-        working-directory: infra/ecs
+        working-directory: infra/${{ matrix.stack }}
     steps:
       - name: Check out code
         uses: actions/checkout@v7.0.1
@@ -31,7 +39,10 @@ jobs:
       - name: Check formatting
         run: |
           terraform fmt -check -recursive
-          terraform fmt -check - < environments/mvp.tfvars.example
+          shopt -s nullglob
+          for example in environments/*.tf.example environments/*.tfvars.example environments/*.hcl.example; do
+            terraform fmt -check - < "$example"
+          done
 
       - name: Initialize provider
         run: terraform init -backend=false -input=false -lockfile=readonly
