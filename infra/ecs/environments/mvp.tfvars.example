@@ -17,3 +17,17 @@ manage_vpc_endpoints   = true
 desired_count        = 0
 spring_profile       = "prod"
 db_secret_value_from = {}
+
+# Confirm the listener priority before enabling Queue load balancing.
+# Supply a runtime object with an approved digest URI, distinct role ARNs,
+# non-secret environment settings, and any required Secrets Manager selectors
+# before registering the Queue service.
+# Set QUEUE_SCHEDULER_ENABLED = "false" in the runtime environment for initial
+# verification. Approve the worker handoff before enabling the Queue scheduler.
+# The initial listener rule attaches the target group for health checks only.
+queue = {
+  enable_load_balancing = false
+  create_service        = false
+  desired_count         = 0
+  route_api             = false
+}

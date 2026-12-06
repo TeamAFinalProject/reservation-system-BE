@@ -1,0 +1,499 @@
+mock_provider "aws" {
+  mock_data "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111122223333:role/booking-execution" }
+  }
+}
+override_data {
+  target = data.aws_subnet.alb["alb-a"]
+  values = { availability_zone_id = "az1" }
+}
+override_data {
+  target = data.aws_subnet.alb["alb-c"]
+  values = { availability_zone_id = "az3" }
+}
+override_data {
+  target = data.aws_subnet.app["app-a"]
+  values = { availability_zone_id = "az1" }
+}
+override_data {
+  target = data.aws_subnet.app["app-c"]
+  values = { availability_zone_id = "az3" }
+}
+variables {
+  environment             = "mvp"
+  aws_region              = "ap-northeast-2"
+  aws_account_id          = "111122223333"
+  vpc_id                  = "vpc-00000000000000000"
+  alb_subnet_names        = ["alb-a", "alb-c"]
+  app_subnet_names        = ["app-a", "app-c"]
+  alb_security_group_id   = "sg-00000000000000000"
+  task_security_group_id  = "sg-11111111111111111"
+  execution_role_name     = "booking-execution"
+  booking_repository_name = "teama/booking"
+  booking_image_digest    = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  manage_vpc_endpoints    = false
+}
+run "disabled" {
+  command = plan
+  variables {
+    queue = {
+
+    }
+  }
+  assert {
+    condition     = length(aws_lb_target_group.queue) == 0 && length(aws_lb_listener_rule.queue) == 0 && length(aws_ecs_service.queue) == 0 && length(aws_ecs_task_definition.queue) == 0 && length(aws_cloudwatch_log_group.queue) == 0 && output.queue_ecs_service_name == null && output.queue_target_group_arn == null
+    error_message = "Unexpected Queue plan for disabled."
+  }
+}
+run "load_balancing" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+    }
+  }
+  assert {
+    condition     = length(aws_lb_target_group.queue) == 1 && length(aws_lb_listener_rule.queue) == 1 && length(aws_ecs_service.queue) == 0 && length(aws_ecs_task_definition.queue) == 0 && length(aws_cloudwatch_log_group.queue) == 0 && anytrue([for c in aws_lb_listener_rule.queue[0].condition : try(contains(one(c.source_ip).values, "127.0.0.1/32"), false)]) && anytrue([for c in aws_lb_listener_rule.queue[0].condition : try(contains(one(c.path_pattern).values, "/_infra/queue-readiness"), false)])
+    error_message = "Unexpected Queue plan for load_balancing."
+  }
+}
+run "registered" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  assert {
+    condition     = length(aws_ecs_task_definition.queue) == 1 && length(aws_cloudwatch_log_group.queue) == 1 && aws_ecs_service.queue[0].desired_count == 0 && output.queue_ecs_service_name == "teama-queue-mvp"
+    error_message = "Unexpected Queue plan for registered."
+  }
+}
+run "running" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+      desired_count = 1
+    }
+  }
+  assert {
+    condition     = aws_ecs_service.queue[0].desired_count == 1 && anytrue([for c in aws_lb_listener_rule.queue[0].condition : length(c.source_ip) == 1])
+    error_message = "Unexpected Queue plan for running."
+  }
+}
+run "live" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "true" }
+      }
+      desired_count           = 1
+      worker_handoff_approved = true
+      route_api               = true
+    }
+  }
+  assert {
+    condition     = length(aws_lb_listener_rule.queue[0].condition) == 1 && toset(one(one(aws_lb_listener_rule.queue[0].condition).path_pattern).values) == toset(["/api/queue", "/api/queue/*"])
+    error_message = "Unexpected Queue plan for live."
+  }
+}
+run "booking_image" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/booking@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].image != ""
+    error_message = "Unexpected Queue plan for booking_image."
+  }
+}
+run "missing_runtime" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "missing_role" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "no_service" {
+  command = plan
+  variables {
+    queue = {
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "premature_route" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+      route_api = true
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "negative" {
+  command = plan
+  variables {
+    queue = {
+      desired_count = -1
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "fractional" {
+  command = plan
+  variables {
+    queue = {
+      desired_count = 0.5
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "unapproved_image" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/other@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "invalid_digest" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue:latest"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "no_listener" {
+  command = plan
+  variables {
+    queue = {
+
+      create_service = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+run "cross_account_role" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::000000000000:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "restore_booking_routing" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "true" }
+      }
+      desired_count           = 1
+      worker_handoff_approved = true
+    }
+  }
+  assert {
+    condition     = aws_lb_listener_rule.queue[0].priority == 100 && anytrue([for c in aws_lb_listener_rule.queue[0].condition : length(c.source_ip) == 1])
+    error_message = "The Queue listener rule should keep its identity."
+  }
+}
+
+run "pause_queue" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  assert {
+    condition     = aws_ecs_service.queue[0].desired_count == 0 && output.queue_ecs_service_name != null
+    error_message = "Stopping tasks must preserve the service."
+  }
+}
+
+run "missing_worker_setting" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = {}
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "worker_without_handoff" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "true" }
+      }
+      desired_count           = 1
+      worker_handoff_approved = false
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "route_without_worker" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+      desired_count = 1
+      route_api     = true
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "invalid_fargate_size" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+      memory = 768
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "invalid_listener_priority" {
+  command = plan
+  variables {
+    queue = {
+      listener_priority = 50001
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "cross_region_image" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-1.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "runtime_removed" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "disable_load_balancing_with_service" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = false
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "running_route_scaled_to_zero" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "true" }
+      }
+      desired_count           = 0
+      worker_handoff_approved = true
+      route_api               = true
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "plain_text_password" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { DB_PASSWORD = "placeholder" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "environment_secret_collision" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { DB_URL = "placeholder" }
+        secret_value_from  = { DB_URL = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
