@@ -17,3 +17,13 @@ manage_vpc_endpoints   = true
 desired_count        = 0
 spring_profile       = "prod"
 db_secret_value_from = {}
+
+# Optional Booking prod inputs. Set the grace period to the approved live
+# value. Use false for the Secrets Manager endpoint only if another state owns it.
+# booking_health_check_grace_period_seconds = 240
+# booking_task_role_arn                     = "<approved-booking-task-role-arn>"
+# booking_valkey = {
+#   host             = "<approved-valkey-host>"
+#   iam_auth_enabled = true
+# }
+# manage_secrets_manager_endpoint = false

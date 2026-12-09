@@ -1,7 +1,7 @@
 locals {
   interface_services = toset(concat(
     ["ecr.api", "ecr.dkr", "logs"],
-    length(var.db_secret_value_from) > 0 ? ["secretsmanager"] : []
+    var.manage_secrets_manager_endpoint && length(var.db_secret_value_from) > 0 ? ["secretsmanager"] : []
   ))
 }
 
