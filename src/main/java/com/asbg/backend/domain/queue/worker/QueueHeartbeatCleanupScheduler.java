@@ -1,4 +1,4 @@
-package com.asbg.backend.domain.queue.service;
+package com.asbg.backend.domain.queue.worker;
 
 import com.asbg.backend.domain.queue.repository.QueueRepository;
 import com.asbg.backend.global.config.SessionStoreConfig;

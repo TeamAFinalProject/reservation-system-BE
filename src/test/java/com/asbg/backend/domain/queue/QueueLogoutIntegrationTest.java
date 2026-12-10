@@ -2,7 +2,7 @@ package com.asbg.backend.domain.queue;
 
 import com.asbg.backend.domain.member.event.SessionLogoutEvent;
 import com.asbg.backend.domain.queue.repository.QueueRedisKeys;
-import com.asbg.backend.domain.queue.service.QueueAdmissionScheduler;
+import com.asbg.backend.domain.queue.worker.QueueAdmissionScheduler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
