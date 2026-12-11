@@ -49,3 +49,7 @@ jobs:
 
       - name: Validate configuration
         run: terraform validate
+
+      - name: Run ECS mock tests
+        if: matrix.stack == 'ecs'
+        run: terraform test -test-directory=tests

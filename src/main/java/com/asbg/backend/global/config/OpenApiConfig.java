@@ -49,11 +49,15 @@ public class OpenApiConfig {
         components.addResponses("Forbidden",
                 errorResponse(ErrorCode.FORBIDDEN, null, responseSchema, jsonMapper));
 
+        components.addResponses("ServiceUnavailable",
+                errorResponse(ErrorCode.SERVICE_UNAVAILABLE, null, responseSchema, jsonMapper));
+
         if (environment.acceptsProfiles(Profiles.of(SessionStoreConfig.ENABLED_PROFILE))) {
             components.addSecuritySchemes("sessionCookie", new SecurityScheme()
                     .type(SecurityScheme.Type.APIKEY)
                     .in(SecurityScheme.In.COOKIE)
-                    .name(SessionStoreConfig.SESSION_COOKIE));
+                    .name(SessionStoreConfig.SESSION_COOKIE)
+                    .description("브라우저가 로그인 응답에서 받은 세션 쿠키입니다. Swagger에서 직접 입력하지 않습니다."));
         }
 
         return new OpenAPI()

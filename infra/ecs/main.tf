@@ -59,6 +59,7 @@ resource "aws_ecs_task_definition" "booking" {
   cpu                      = "256"
   memory                   = "512"
   execution_role_arn       = data.aws_iam_role.execution.arn
+  task_role_arn            = var.booking_task_role_arn
   # Record this flag in state before replacing an existing revision.
   skip_destroy = true
 
@@ -78,7 +79,11 @@ resource "aws_ecs_task_definition" "booking" {
       var.spring_profile == "smoke" ? [{
         name  = "JAVA_TOOL_OPTIONS"
         value = "-XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:ActiveProcessorCount=1"
-      }] : []
+      }] : [],
+      var.booking_valkey == null ? [] : [
+        { name = "VALKEY_HOST", value = var.booking_valkey.host },
+        { name = "VALKEY_IAM_AUTH_ENABLED", value = tostring(var.booking_valkey.iam_auth_enabled) }
+      ]
     )
     secrets = [
       for name, selector in var.db_secret_value_from : { name = name, valueFrom = selector }
@@ -103,7 +108,7 @@ resource "aws_ecs_service" "booking" {
   platform_version                  = "1.4.0"
   desired_count                     = var.desired_count
   tags                              = var.enable_github_actions_deploy ? { DeploymentOwner = "github-actions" } : {}
-  health_check_grace_period_seconds = 120
+  health_check_grace_period_seconds = var.booking_health_check_grace_period_seconds
 
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
@@ -133,6 +138,11 @@ resource "aws_ecs_service" "booking" {
     precondition {
       condition     = toset(values(data.aws_subnet.app)[*].availability_zone_id) == toset(values(data.aws_subnet.alb)[*].availability_zone_id)
       error_message = "The app subnets must cover the same two Availability Zones as the ALB."
+    }
+
+    precondition {
+      condition     = var.spring_profile == "smoke" || var.desired_count == 0 || var.booking_valkey != null
+      error_message = "Configure Booking Valkey before starting prod or prod,booking tasks."
     }
 
     precondition {

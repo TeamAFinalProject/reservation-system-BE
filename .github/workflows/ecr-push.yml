@@ -146,3 +146,55 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/deploy-booking.sh
+
+  deploy-queue:
+    needs: push-booking
+    if: ${{ !cancelled() && needs.push-booking.result == 'success' && vars.ECS_QUEUE_DEPLOY_ENABLED == 'true' }}
+    environment: ecs-mvp
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: teama-queue-mvp-deploy
+      cancel-in-progress: false
+      queue: max
+    env:
+      SOURCE_SHA: ${{ needs.push-booking.outputs.source-sha }}
+      IMAGE: ${{ needs.push-booking.outputs.image }}
+      GH_REPO: ${{ github.repository }}
+      AWS_REGION: ap-northeast-2
+      AWS_ACCOUNT_ID: '109729968560'
+      ECS_STACK: teama-booking-mvp
+      ECS_DEPLOY_TARGET: queue
+      ECS_QUEUE_DEPLOY_ENABLED: ${{ vars.ECS_QUEUE_DEPLOY_ENABLED }}
+    steps:
+      - name: Check deployment variables
+        env:
+          ECS_QUEUE_DEPLOY_ROLE_ARN: ${{ vars.ECS_QUEUE_DEPLOY_ROLE_ARN }}
+        run: |
+          [[ "$ECS_QUEUE_DEPLOY_ENABLED" == true ]] || exit 1
+          if [[ "$ECS_QUEUE_DEPLOY_ROLE_ARN" != "arn:aws:iam::$AWS_ACCOUNT_ID:role/"* ]]; then
+            echo "::error::Set ECS_QUEUE_DEPLOY_ROLE_ARN to the approved AWS deployment role."
+            exit 1
+          fi
+
+      - name: Check out verified source
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+
+      - name: Authenticate to AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ vars.ECS_QUEUE_DEPLOY_ROLE_ARN }}
+          allowed-account-ids: ${{ env.AWS_ACCOUNT_ID }}
+
+      - name: Deploy and verify ECS revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/deploy-booking.sh

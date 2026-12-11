@@ -14,3 +14,11 @@ output "ecs_cluster_name" {
 output "ecs_service_name" {
   value = aws_ecs_service.booking.name
 }
+
+output "queue_ecs_service_name" {
+  value = one(aws_ecs_service.queue[*].name)
+}
+
+output "queue_target_group_arn" {
+  value = one(aws_lb_target_group.queue[*].arn)
+}

@@ -27,7 +27,7 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/reservations")
-@Profile("!smoke")
+@Profile("!smoke & !queue")
 public class ReservationController {
     private static final String ERROR_SCHEMA = "#/components/schemas/BaseResponse";
     private static final String ADMISSION_TOKEN_HEADER = "X-Admission-Token";
@@ -58,6 +58,7 @@ public class ReservationController {
             + "확정되면 입장 슬롯이 반납되고 대기열에 다시 들어갈 수 없습니다.")
     @SecurityRequirement(name = "sessionCookie")
     @Parameter(name = "X-CSRF-TOKEN", in = ParameterIn.HEADER, required = true, description = "CSRF 토큰")
+    @Parameter(name = ADMISSION_TOKEN_HEADER, in = ParameterIn.HEADER, required = true, description = "대기열 입장 토큰")
     @ApiResponse(responseCode = "201", description = "예약 확정 성공", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", ref = "#/components/responses/InvalidInput")
     @ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized")
