@@ -1,4 +1,12 @@
 mock_provider "aws" {
+  mock_data "aws_vpc" {
+    defaults = { enable_dns_support = true, enable_dns_hostnames = true }
+  }
+
+  mock_data "aws_route_tables" {
+    defaults = { ids = ["rtb-00000000000000001"] }
+  }
+
   mock_data "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111122223333:role/booking-execution" }
   }
@@ -79,6 +87,7 @@ run "registered" {
 run "running" {
   command = plan
   variables {
+    manage_vpc_endpoints = true
     queue = {
       enable_load_balancing = true
       create_service        = true
@@ -116,7 +125,12 @@ run "running" {
     )
     error_message = "Queue task definition must preserve runtime, secret selectors, and distinct roles."
   }
+  assert {
+    condition     = keys(aws_vpc_endpoint.interface) == ["ecr.api", "ecr.dkr", "logs", "secretsmanager"]
+    error_message = "Queue secret references alone require the Secrets Manager endpoint."
+  }
 }
+
 run "live" {
   command = plan
 
@@ -170,7 +184,12 @@ run "live" {
     )
     error_message = "Both Queue tasks use one worker-enabled task definition, and the listener default still targets Booking."
   }
+  assert {
+    condition     = length(aws_vpc_endpoint.interface) == 0 && length(aws_vpc_endpoint.s3) == 0 && length(aws_security_group.endpoint) == 0
+    error_message = "Disabling VPC endpoint management must suppress all endpoints and their security group even when Queue uses secrets."
+  }
 }
+
 run "booking_image" {
   command = plan
   variables {
@@ -836,4 +855,136 @@ run "missing_queue_database_secret" {
     }
   }
   expect_failures = [var.queue]
+}
+
+run "both_services_after_cutover" {
+  command = plan
+
+  override_resource {
+    target          = aws_ecs_task_definition.queue[0]
+    override_during = plan
+    values          = { arn = "arn:aws:ecs:ap-northeast-2:111122223333:task-definition/queue:1" }
+  }
+
+  override_resource {
+    target          = aws_lb_target_group.booking
+    override_during = plan
+    values          = { arn = "arn:aws:elasticloadbalancing:ap-northeast-2:111122223333:targetgroup/booking/0000000000000000" }
+  }
+
+  variables {
+    spring_profile        = "prod,booking"
+    desired_count         = 1
+    booking_task_role_arn = "arn:aws:iam::111122223333:role/booking-application"
+    booking_valkey = {
+      host             = "valkey.example.test"
+      iam_auth_enabled = true
+    }
+    db_secret_value_from = {
+      DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+      DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+      DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+    }
+    manage_secrets_manager_endpoint = false
+    manage_vpc_endpoints            = true
+    enable_github_actions_deploy    = true
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "true"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count           = 2
+      worker_handoff_approved = true
+      route_api               = true
+    }
+  }
+  assert {
+    condition     = length(aws_lb_listener_rule.queue[0].condition) == 1 && toset(one(one(aws_lb_listener_rule.queue[0].condition).path_pattern).values) == toset(["/api/queue", "/api/queue/*"])
+    error_message = "Unexpected Queue plan for live."
+  }
+  assert {
+    condition = (
+      aws_ecs_service.queue[0].desired_count == 2 &&
+      aws_ecs_service.queue[0].task_definition == aws_ecs_task_definition.queue[0].arn &&
+      one([for env in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].environment : env.value if env.name == "QUEUE_SCHEDULER_ENABLED"]) == "true" &&
+      aws_lb_listener.http.default_action[0].target_group_arn == aws_lb_target_group.booking.arn
+    )
+    error_message = "Both Queue tasks use one worker-enabled task definition, and the listener default still targets Booking."
+  }
+  assert {
+    condition = (
+      aws_ecs_service.booking.desired_count == 1 &&
+      aws_ecs_service.booking.tags["DeploymentOwner"] == "github-actions" &&
+      aws_ecs_task_definition.booking.skip_destroy &&
+      one([for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.value if env.name == "SPRING_PROFILES_ACTIVE"]) == "prod,booking" &&
+      keys(aws_vpc_endpoint.interface) == ["ecr.api", "ecr.dkr", "logs"] &&
+      length(aws_vpc_endpoint.s3) == 1 && length(aws_security_group.endpoint) == 1
+    )
+    error_message = "Booking role, CD ownership, and shared endpoint boundaries must coexist with live Queue routing."
+  }
+}
+
+run "both_services_use_managed_secrets_endpoint" {
+  command = plan
+
+  variables {
+    manage_vpc_endpoints = true
+    db_secret_value_from = {
+      DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+      DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+      DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+    }
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+        secret_value_from  = { DB_URL = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::" }
+      }
+    }
+  }
+
+  assert {
+    condition     = keys(aws_vpc_endpoint.interface) == ["ecr.api", "ecr.dkr", "logs", "secretsmanager"] && length(aws_security_group.endpoint) == 1
+    error_message = "Both services share a single Secrets Manager endpoint and endpoint security group."
+  }
+}
+
+run "disabled_queue_secrets_do_not_require_endpoint" {
+  command = plan
+
+  variables {
+    manage_vpc_endpoints = true
+    queue = {
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = {}
+        secret_value_from  = { DB_URL = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::" }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(aws_ecs_service.queue) == 0 && keys(aws_vpc_endpoint.interface) == ["ecr.api", "ecr.dkr", "logs"]
+    error_message = "Queue secrets configured for a disabled service must not create a Secrets Manager endpoint."
+  }
 }

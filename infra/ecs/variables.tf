@@ -61,7 +61,7 @@ variable "manage_secrets_manager_endpoint" {
   type        = bool
   default     = true
   nullable    = false
-  description = "Allow the ECS stack to manage the Secrets Manager endpoint when DB secret selectors are set. Disable only this option when the endpoint is owned by another state."
+  description = "Allow the ECS stack to manage the Secrets Manager endpoint when Booking or a registered Queue service uses secret selectors. Disable only this option when the endpoint is owned by another state."
 }
 
 variable "execution_role_name" {

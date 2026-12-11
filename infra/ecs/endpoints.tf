@@ -1,7 +1,9 @@
 locals {
+  queue_uses_secrets = var.queue.create_service && try(length(var.queue.runtime.secret_value_from) > 0, false)
+
   interface_services = toset(concat(
     ["ecr.api", "ecr.dkr", "logs"],
-    var.manage_secrets_manager_endpoint && length(var.db_secret_value_from) > 0 ? ["secretsmanager"] : []
+    var.manage_secrets_manager_endpoint && (length(var.db_secret_value_from) > 0 || local.queue_uses_secrets) ? ["secretsmanager"] : []
   ))
 }
 

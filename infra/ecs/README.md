@@ -101,7 +101,7 @@ terraform plan -input=false -lock-timeout=60s -var-file=environments/mvp.tfvars
 | 방식 | 필요한 구성 | 과금 및 운영 |
 | --- | --- | --- |
 | NAT Gateway | Public NAT Subnet C, IGW 기본 경로, NAT Gateway와 EIP, App Route Table의 기본 경로 | Gateway 시간, 처리 GB, 공인 IPv4, 필요 시 AZ 간 전송 비용. C에만 두면 A 워크로드가 C 경로에 의존합니다. 외부 API 등 일반 인터넷 목적지에 접근할 수 있습니다. |
-| VPC Endpoint | A/C App Subnet에 ECR API·DKR·Logs Interface Endpoint, App Route Table에 S3 Gateway Endpoint, 사설 DNS 및 TCP 443 SG 규칙. DB secret 사용 시 Secrets Manager Interface Endpoint 추가. | 기본 Interface Endpoint 3개 × 2 AZ, DB secret 사용 시 4개 × 2 AZ에 시간 및 처리 GB 요금이 적용됩니다. S3 Gateway Endpoint 자체의 시간·처리 요금은 없습니다. 허용한 AWS 서비스 경로를 사설망에서 운영합니다. |
+| VPC Endpoint | A/C App Subnet에 ECR API·DKR·Logs Interface Endpoint, App Route Table에 S3 Gateway Endpoint, 사설 DNS 및 TCP 443 SG 규칙. Booking 또는 생성 대상 Queue Service에 Secret 참조가 있고 ECS 스택에 관리 권한이 있을 때 Secrets Manager Interface Endpoint 추가. | 기본 Interface Endpoint 3개 × 2 AZ, Secrets Manager Endpoint 포함 시 4개 × 2 AZ에 시간 및 처리 GB 요금이 적용됩니다. S3 Gateway Endpoint 자체의 시간·처리 요금은 없습니다. 허용한 AWS 서비스 경로를 사설망에서 운영합니다. |
 
 MVP에는 **VPC Endpoint**를 기본값으로 선택했습니다. 현재 요구하는 AWS 서비스 경로를 제공하면서 App Subnet에 인터넷 기본 경로를 추가할 필요가 없습니다. AZ당 Interface Endpoint 수에 따라 NAT보다 고정 비용이 높을 수 있으므로, 실제 트래픽으로 서울 리전 견적을 비교합니다. App Subnet의 egress가 별도로 준비되어 있다면 `manage_vpc_endpoints = false`로 이 스택의 Endpoint 생성을 끌 수 있습니다. 적용 이후 이 값을 끄면 스택이 소유한 Endpoint 삭제가 계획되므로 먼저 대체 경로를 검증합니다.
 
@@ -114,7 +114,7 @@ MVP에는 **VPC Endpoint**를 기본값으로 선택했습니다. 현재 요구�
 1. `environments/mvp.tfvars.example`을 로컬 `.tfvars`로 복사해 확인된 SG ID와 ECR digest를 채웁니다. 기본 Task 크기는 테스트용 0.25 vCPU·512 MiB이며, JVM과 연결 풀의 메모리 사용량을 보고 조정합니다. ECR lifecycle policy가 현재 및 롤백용 digest를 보존하는지도 확인합니다.
 2. 기존 ALB SG는 승인된 소스에서 TCP 80 인바운드, Task SG로 TCP 8080 아웃바운드를 허용해야 합니다. Task SG는 ALB SG에서 8080 인바운드, Endpoint SG 및 S3 관리형 Prefix List로 TCP 443 아웃바운드를 허용해야 합니다. Endpoint SG는 Task SG에서 TCP 443 인바운드를 허용해야 합니다. DB 연결에는 Task SG에서 DB SG로의 아웃바운드와 DB SG에서 Task SG로부터의 인바운드가 필요합니다. NACL 및 VPC 사설 DNS도 확인합니다.
 3. PostgreSQL 및 스키마를 준비하고 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`에 대응하는 Secrets Manager ARN 또는 JSON 키 선택자를 `db_secret_value_from`에 지정합니다. 실행 역할의 ECR pull, CloudWatch Logs 기록, `secretsmanager:GetSecretValue` 및 고객 관리형 KMS 키 사용 시 `kms:Decrypt` 권한을 확인합니다. 역할 신뢰 정책에는 ECS Task 서비스가 필요합니다. Secret 원문은 Terraform 입력 및 State에 넣지 않습니다.
-   DB를 준비하기 전에는 `desired_count = 0`과 빈 `db_secret_value_from`으로 계획할 수 있습니다. 이 경우 Task Definition에 DB 시크릿을 주입하지 않고 Secrets Manager Endpoint도 계획에 포함되지 않습니다. Spring Boot의 `prod` 프로필은 DB 설정과 준비된 스키마를 사용합니다.
+   DB를 준비하기 전에는 `desired_count = 0`과 빈 `db_secret_value_from`으로 계획할 수 있습니다. 이 경우 Booking Task Definition에 DB Secret을 주입하지 않습니다. Queue에도 Secret 참조가 없으면 Secrets Manager Endpoint를 생성하지 않습니다. Spring Boot의 `prod` 프로필은 DB 설정과 준비된 스키마를 사용합니다.
 4. 이미지, DB, SG, 네트워크 준비 후에만 `desired_count`를 1 이상으로 설정합니다. ALB는 IP 타깃과 `/actuator/health`의 HTTP 200을 사용합니다. 롤링 배포는 최소 정상 100%, 최대 200%와 실패 롤백을 사용합니다. 시작 유예 기본값은 120초이며 기존 운영 스택에는 확인된 값을 `booking_health_check_grace_period_seconds`로 지정합니다. 롤백에는 이전에 완료된 배포가 필요합니다. AZ 장애 대응이 필요하면 Task 2개와 여유 IP·용량을 확보합니다.
 5. CloudFront를 연결할 때 활성 상태인 Internal ALB의 `internal_alb_arn`을 VPC Origin에 사용합니다. 지원 리전, VPC에 붙은 IGW, 사설 서브넷의 여유 IPv4, 리스너 프로토콜을 확인합니다. 현재 리스너는 HTTP 80이며, HTTPS가 필요하면 인증서와 리스너를 별도로 준비합니다. CloudFront 설정 시 ALB SG에 관리형 Prefix List를 허용하고, 서비스 관리형 SG가 생성되면 해당 SG로 제한하는 절차를 검토합니다.
 6. 승인된 별도 적용 작업에서는 계획의 삭제·교체와 대상 계정을 리뷰합니다. ALB 삭제 방지를 기본 활성화했습니다. 롤링 배포 중에 필요할 수 있는 Task Definition 교체와 로그·Endpoint 삭제는 별도로 검토합니다. NAT, CloudFront, RDS, Valkey는 별도 구성 대상입니다.
