@@ -123,7 +123,7 @@ MVP에는 **VPC Endpoint**를 기본값으로 선택했습니다. 현재 요구�
 
 ## GitHub Actions 배포 소유권
 
-Booking 운영 입력은 승인된 별도 `prod` tfvars에서 관리합니다. `booking_task_role_arn`은 애플리케이션의 Valkey IAM 인증 역할이며, `execution_role_name`은 이미지 다운로드·로그·DB Secret 주입용입니다. `booking_valkey`에서 호스트와 IAM 인증 여부를 지정합니다. 기존 smoke 입력에서는 두 항목을 생략할 수 있습니다.
+Booking 운영 입력은 승인된 별도 tfvars에서 관리합니다. 통합 실행은 `prod`, Queue 라우팅 전환 후 Booking 전용 실행은 `prod,booking`을 사용합니다. Booking 전용 프로필은 스케줄러를 비활성화합니다. 운영 Desired Count가 양수이면 Valkey와 DB Secret 참조가 모두 필요합니다. `booking_task_role_arn`은 애플리케이션의 Valkey IAM 인증 역할이며, `execution_role_name`은 이미지 다운로드·로그·DB Secret 주입용입니다. `booking_valkey`에서 호스트와 IAM 인증 여부를 지정합니다. 기존 smoke 입력에서는 두 항목을 생략할 수 있습니다.
 
 Terraform은 ECS 서비스 생성과 최초 Task Definition을 담당합니다. 서비스 생성 후 GitHub Actions가 활성 리비전을 관리합니다. Terraform은 서비스의 `task_definition` 필드 변경을 무시하며, Terraform의 부트스트랩 리비전은 교체 또는 삭제 시에도 보존합니다. 스택 종료 시 참조가 끝난 리비전의 등록 해제는 별도 검토합니다.
 

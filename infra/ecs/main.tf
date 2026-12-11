@@ -141,6 +141,11 @@ resource "aws_ecs_service" "booking" {
     }
 
     precondition {
+      condition     = var.spring_profile == "smoke" || var.desired_count == 0 || var.booking_valkey != null
+      error_message = "Configure Booking Valkey before starting prod or prod,booking tasks."
+    }
+
+    precondition {
       condition     = var.spring_profile == "smoke" || var.desired_count == 0 || length(var.db_secret_value_from) == 3
       error_message = "Configure all three database secret selectors before starting prod tasks."
     }

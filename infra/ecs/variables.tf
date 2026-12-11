@@ -93,11 +93,11 @@ variable "booking_valkey" {
 
   validation {
     condition = var.booking_valkey == null ? true : (
-      var.spring_profile == "prod" &&
+      contains(["prod", "prod,booking"], var.spring_profile) &&
       var.booking_valkey.iam_auth_enabled != null &&
       can(regex("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$", var.booking_valkey.host))
     )
-    error_message = "Set a Valkey hostname and explicit IAM authentication flag for the prod profile."
+    error_message = "Set a Valkey hostname and explicit IAM authentication flag for prod or prod,booking."
   }
 
   validation {
@@ -151,11 +151,11 @@ variable "booking_health_check_grace_period_seconds" {
 variable "spring_profile" {
   type        = string
   default     = "prod"
-  description = "Spring Boot profile: prod for Booking, smoke for DB-free infrastructure checks."
+  description = "Spring Boot profile: prod for integrated operation, prod,booking for the Booking role, or smoke for infrastructure checks."
 
   validation {
-    condition     = contains(["prod", "smoke"], var.spring_profile)
-    error_message = "Select prod or smoke."
+    condition     = contains(["smoke", "prod", "prod,booking"], var.spring_profile)
+    error_message = "Select smoke, prod, or prod,booking."
   }
 }
 

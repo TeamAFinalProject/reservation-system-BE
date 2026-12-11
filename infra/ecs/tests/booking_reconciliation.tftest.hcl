@@ -159,3 +159,98 @@ run "invalid_grace_period" {
 
   expect_failures = [var.booking_health_check_grace_period_seconds]
 }
+
+run "initial_infrastructure_without_runtime_inputs" {
+  command = plan
+
+  assert {
+    condition     = aws_ecs_service.booking.desired_count == 0
+    error_message = "Initial infrastructure can be created before production runtime inputs are ready."
+  }
+}
+
+run "booking_role_runtime" {
+  command = plan
+
+  variables {
+    spring_profile        = "prod,booking"
+    desired_count         = 1
+    booking_task_role_arn = "arn:aws:iam::111122223333:role/booking-application"
+    booking_valkey = {
+      host             = "valkey.example.test"
+      iam_auth_enabled = true
+    }
+    db_secret_value_from = {
+      DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+      DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+      DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+    }
+    manage_secrets_manager_endpoint = false
+  }
+
+  assert {
+    condition = (
+      tomap({ for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.name => env.value }) ==
+      tomap({ SPRING_PROFILES_ACTIVE = "prod,booking", VALKEY_HOST = "valkey.example.test", VALKEY_IAM_AUTH_ENABLED = "true" }) &&
+      aws_ecs_task_definition.booking.task_role_arn == var.booking_task_role_arn &&
+      tomap({ for secret in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].secrets : secret.name => secret.valueFrom }) ==
+      var.db_secret_value_from
+    )
+    error_message = "Booking role must receive the approved profile, Valkey configuration, and DB Secret references."
+  }
+}
+
+run "running_without_valkey" {
+  command = plan
+
+  variables {
+    desired_count = 1
+    db_secret_value_from = {
+      DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+      DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+      DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+    }
+  }
+
+  expect_failures = [aws_ecs_service.booking]
+}
+
+run "empty_valkey_host" {
+  command = plan
+
+  variables {
+    booking_valkey = { host = "", iam_auth_enabled = false }
+  }
+
+  expect_failures = [var.booking_valkey]
+}
+
+run "unspecified_valkey_iam" {
+  command = plan
+
+  variables {
+    booking_valkey = { host = "valkey.example.test", iam_auth_enabled = null }
+  }
+
+  expect_failures = [var.booking_valkey]
+}
+
+run "queue_profile_rejected" {
+  command = plan
+
+  variables {
+    spring_profile = "prod,queue"
+  }
+
+  expect_failures = [var.spring_profile]
+}
+
+run "mixed_role_profile_rejected" {
+  command = plan
+
+  variables {
+    spring_profile = "prod,booking,queue"
+  }
+
+  expect_failures = [var.spring_profile]
+}
