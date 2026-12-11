@@ -19,7 +19,7 @@ import java.time.LocalDate;
 
 @RestController
 @RequestMapping("/api/slots")
-@Profile("!smoke")
+@Profile("!smoke & !queue")
 @RequiredArgsConstructor
 public class ReservationSlotController {
     private static final String ADMISSION_TOKEN_HEADER = "X-Admission-Token";
