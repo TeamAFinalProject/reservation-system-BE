@@ -3,7 +3,7 @@ package com.asbg.backend.domain.queue;
 import com.asbg.backend.domain.queue.domain.QueueErrorCode;
 import com.asbg.backend.domain.queue.repository.QueueRedisKeys;
 import com.asbg.backend.domain.queue.service.AdmissionTokenVerifier;
-import com.asbg.backend.domain.queue.service.QueueAdmissionScheduler;
+import com.asbg.backend.domain.queue.worker.QueueAdmissionScheduler;
 import com.asbg.backend.global.exception.BaseErrorCode;
 import com.asbg.backend.global.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;

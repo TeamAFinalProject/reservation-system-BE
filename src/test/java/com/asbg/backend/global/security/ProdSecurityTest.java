@@ -25,7 +25,8 @@ class ProdSecurityTest {
     @Test
     void keepsHealthPublicAndSwaggerAndSensitiveActuatorEndpointsDisabled() throws Exception {
         mvc.perform(get("/actuator/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
-        for (String path : new String[]{"/v3/api-docs", "/swagger-ui/index.html",
+        for (String path : new String[]{"/v3/api-docs", "/v3/api-docs/swagger-config", "/swagger-ui.html",
+                "/swagger-ui/index.html", "/openapi/frontend.json",
                 "/actuator/env", "/actuator/configprops", "/actuator/heapdump"}) {
             mvc.perform(get(path)).andExpect(status().isUnauthorized());
             mvc.perform(get(path).with(user("test-member"))).andExpect(status().isNotFound());

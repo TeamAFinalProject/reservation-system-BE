@@ -1,4 +1,4 @@
-# Booking ECS 자동 배포
+# Booking 및 Queue ECS 자동 배포
 
 `develop` Push의 CI가 성공하면 ECR Push 워크플로가 그 CI에서 검증한 커밋을 체크아웃합니다. 수동 실행도 `develop`에서만 허용하며 같은 Gradle 검사를 먼저 실행합니다. 이미지 태그는 커밋 SHA, 실행 ID, 시도 번호로 구분하고 ECS에는 ECR이 반환한 digest를 전달합니다. `workflow_run`을 수신하려면 워크플로가 저장소 기본 브랜치에 있어야 합니다.
 
@@ -30,3 +30,21 @@ GitHub Actions는 배포를 직렬화하고 `queue: max`로 대기 중인 배포
 | `token.actions.githubusercontent.com:sub` | `repo:TeamAFinalProject@355317629/reservation-system-BE@1453901890:environment:ecs-mvp` |
 
 ECS 역할 권한 예시는 [ecs-cd-policy.example.json](ecs-cd-policy.example.json)에 있습니다. 새 태스크 역할을 도입할 때만 해당 역할의 정확한 ARN을 `iam:PassRole`에 추가합니다. Terraform State, Secrets Manager 원문, 네트워크 변경 권한은 ECS 배포 역할의 범위에서 제외합니다. [AWS ECS 권한 참조](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html)
+
+## Queue 자동 배포
+
+Queue 배포는 동일한 `push-booking` Job이 반환한 `teama/booking` 이미지 digest와 검증된 Source SHA를 사용합니다. `ecs-mvp` 환경과 `develop` 배포 제한을 공유하고 Queue 전용 동시성 그룹을 사용합니다.
+
+1. [Queue 역할 전환 절차](../infra/ecs/README.md#queue-등록과-역할-전환)를 완료하고 서비스 안정화, Worker 인계와 라우팅을 확인합니다.
+2. 승인된 CD Role ARN을 `ECS_QUEUE_DEPLOY_ROLE_ARN`에 설정합니다. 기존 Booking Role을 재사용하려면 실제 신뢰 조건과 다음 권한의 유효 범위를 확인합니다. 기존 정책 예시는 Booking 범위로 제한되어 있습니다.
+3. `queue.enable_github_actions_deploy=true`가 소유권 태그를 설정하고 활성 Queue 리비전이 `prod,queue`와 `QUEUE_SCHEDULER_ENABLED=true`를 사용하는지 확인합니다. 그 뒤 저장소 변수 `ECS_QUEUE_DEPLOY_ENABLED=true`를 설정합니다.
+4. 런타임 전환이나 롤백 전에는 `ECS_DEPLOY_ENABLED`와 `ECS_QUEUE_DEPLOY_ENABLED`를 모두 끄고 대기·실행 중인 배포 및 이미 시작된 ECS 롤아웃을 정리합니다.
+
+| 작업 | Queue 배포 권한 범위 |
+| --- | --- |
+| `ecs:DescribeServices`, `ecs:UpdateService` | `arn:aws:ecs:ap-northeast-2:109729968560:service/teama-booking-mvp/teama-queue-mvp`. Update는 `DeploymentOwner=github-actions`와 Queue family 조건으로 제한합니다. |
+| `ecs:RegisterTaskDefinition` | `arn:aws:ecs:ap-northeast-2:109729968560:task-definition/teama-queue-mvp:*`. 기존 Booking 예시처럼 Fargate 조건을 적용합니다. |
+| `ecs:DescribeTaskDefinition` | AWS 권한 표에서 리소스 범위 지정을 지원하지 않으므로 `Resource: "*"`를 사용합니다. |
+| `iam:PassRole` | 활성 Queue 정의의 정확한 Execution Role ARN과 Task Role ARN만 허용합니다. `iam:PassedToService=ecs-tasks.amazonaws.com`으로 제한합니다. |
+
+실제 역할 정책과 변수는 운영 승인 후 설정합니다. [AWS ECS 권한 참조](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html)

@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/queue")
-@Profile(SessionStoreConfig.ENABLED_PROFILE)
+@Profile(SessionStoreConfig.ENABLED_PROFILE + " & !booking")
 @RequiredArgsConstructor
 public class QueueController {
 
@@ -44,7 +44,7 @@ public class QueueController {
     @ApiResponse(responseCode = "401", description = "COMMON_401 미인증, MEMBER_401_3 다른 곳에서 로그인됨")
     @ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden")
     @ApiResponse(responseCode = "409", description = "QUEUE_409_2 이미 예약 완료")
-    @ApiResponse(responseCode = "503", description = "COMMON_503 저장소 이용 불가")
+    @ApiResponse(responseCode = "503", ref = "#/components/responses/ServiceUnavailable")
     public BaseResponse<QueueStatusResponse> enter(
             @AuthenticationPrincipal MemberPrincipal principal,
             @RequestHeader(BROWSER_ID_HEADER) @Pattern(regexp = UUID_PATTERN) String browserId,
@@ -63,7 +63,7 @@ public class QueueController {
     @ApiResponse(responseCode = "403", description = "QUEUE_403_2 입장 토큰 만료")
     @ApiResponse(responseCode = "404", description = "QUEUE_404_1 대기 기록 없음")
     @ApiResponse(responseCode = "409", description = "QUEUE_409_3 대기 기록의 세션 또는 탭 불일치")
-    @ApiResponse(responseCode = "503", description = "COMMON_503 저장소 이용 불가")
+    @ApiResponse(responseCode = "503", ref = "#/components/responses/ServiceUnavailable")
     public BaseResponse<QueueStatusResponse> status(
             @AuthenticationPrincipal MemberPrincipal principal,
             @RequestHeader(BROWSER_ID_HEADER) @Pattern(regexp = UUID_PATTERN) String browserId,
@@ -83,7 +83,7 @@ public class QueueController {
     @ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden")
     @ApiResponse(responseCode = "404", description = "QUEUE_404_1 대기 기록 없음")
     @ApiResponse(responseCode = "409", description = "QUEUE_409_3 대기 기록의 세션 또는 탭 불일치")
-    @ApiResponse(responseCode = "503", description = "COMMON_503 저장소 이용 불가")
+    @ApiResponse(responseCode = "503", ref = "#/components/responses/ServiceUnavailable")
     public BaseResponse<Void> cancel(
             @AuthenticationPrincipal MemberPrincipal principal,
             @RequestHeader(BROWSER_ID_HEADER) @Pattern(regexp = UUID_PATTERN) String browserId,
