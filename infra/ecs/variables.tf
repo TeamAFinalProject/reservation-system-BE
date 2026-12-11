@@ -57,8 +57,55 @@ variable "manage_vpc_endpoints" {
   default     = true
 }
 
+variable "manage_secrets_manager_endpoint" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Allow the ECS stack to manage the Secrets Manager endpoint when DB secret selectors are set. Disable only this option when the endpoint is owned by another state."
+}
+
 variable "execution_role_name" {
   type = string
+}
+
+variable "booking_task_role_arn" {
+  type        = string
+  default     = null
+  description = "Existing same-account Booking application task role ARN. This is separate from the ECS execution role."
+
+  validation {
+    condition = var.booking_task_role_arn == null ? true : (
+      startswith(var.booking_task_role_arn, "arn:aws:iam::${var.aws_account_id}:role/") &&
+      can(regex("^role/[A-Za-z0-9_+=,.@/-]+$", trimprefix(var.booking_task_role_arn, "arn:aws:iam::${var.aws_account_id}:"))) &&
+      basename(var.booking_task_role_arn) != var.execution_role_name
+    )
+    error_message = "Provide a same-account Booking IAM task role ARN distinct from the execution role."
+  }
+}
+
+variable "booking_valkey" {
+  type = object({
+    host             = string
+    iam_auth_enabled = bool
+  })
+  default     = null
+  description = "Non-secret Valkey connection settings for the Booking prod task. Omit for smoke."
+
+  validation {
+    condition = var.booking_valkey == null ? true : (
+      contains(["prod", "prod,booking"], var.spring_profile) &&
+      var.booking_valkey.iam_auth_enabled != null &&
+      can(regex("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$", var.booking_valkey.host))
+    )
+    error_message = "Set a Valkey hostname and explicit IAM authentication flag for prod or prod,booking."
+  }
+
+  validation {
+    condition = var.booking_valkey == null ? true : (
+      var.booking_valkey.iam_auth_enabled != true || var.booking_task_role_arn != null
+    )
+    error_message = "Booking Valkey IAM authentication requires an application task role ARN."
+  }
 }
 
 variable "booking_repository_name" {
@@ -85,14 +132,30 @@ variable "desired_count" {
   }
 }
 
+variable "booking_health_check_grace_period_seconds" {
+  type        = number
+  default     = 120
+  nullable    = false
+  description = "Seconds ECS ignores unhealthy load balancer checks after a Booking task starts."
+
+  validation {
+    condition = (
+      var.booking_health_check_grace_period_seconds >= 0 &&
+      var.booking_health_check_grace_period_seconds <= 2147483647 &&
+      floor(var.booking_health_check_grace_period_seconds) == var.booking_health_check_grace_period_seconds
+    )
+    error_message = "Booking health check grace period must be an integer between 0 and 2147483647 seconds."
+  }
+}
+
 variable "spring_profile" {
   type        = string
   default     = "prod"
-  description = "Spring Boot profile: prod for Booking, smoke for DB-free infrastructure checks."
+  description = "Spring Boot profile: prod for integrated operation, prod,booking for the Booking role, or smoke for infrastructure checks."
 
   validation {
-    condition     = contains(["prod", "smoke"], var.spring_profile)
-    error_message = "Select prod or smoke."
+    condition     = contains(["smoke", "prod", "prod,booking"], var.spring_profile)
+    error_message = "Select smoke, prod, or prod,booking."
   }
 }
 
