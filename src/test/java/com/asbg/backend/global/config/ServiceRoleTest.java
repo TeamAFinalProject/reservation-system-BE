@@ -2,9 +2,9 @@ package com.asbg.backend.global.config;
 
 import com.asbg.backend.domain.queue.controller.QueueController;
 import com.asbg.backend.domain.queue.service.AdmissionTokenVerifier;
-import com.asbg.backend.domain.queue.service.QueueAdmissionScheduler;
 import com.asbg.backend.domain.queue.service.QueueReservationEventListener;
 import com.asbg.backend.domain.queue.service.QueueSessionEventListener;
+import com.asbg.backend.domain.queue.worker.QueueAdmissionScheduler;
 import com.asbg.backend.domain.reservation.controller.ReservationController;
 import com.asbg.backend.domain.slot.controller.ReservationSlotController;
 import org.junit.jupiter.api.DisplayName;
