@@ -2,7 +2,7 @@
 
 Terraform으로 기존 VPC, Subnet, Security Group, IAM Role, ECR을 data source로 조회하고, 이 스택이 관리할 리소스만 별도로 정의합니다. Provider 잠금 파일과 환경별 변수 파일을 사용할 수 있고, AWS에 접속하지 않고도 구성과 Provider 스키마를 검증할 수 있어 Terraform을 선택했습니다.
 
-`develop`의 Gradle 모듈과 Spring Boot 진입점은 각각 하나입니다. Booking 서비스는 PR #9에서 구축한 `teama/booking`의 Linux AMD64 이미지 digest를 사용합니다. Queue Worker는 독립 실행 단위가 준비된 뒤 별도 Task Definition과 Service로 추가합니다.
+`develop`의 Gradle 모듈과 Spring Boot 진입점은 각각 하나입니다. Booking 서비스는 PR #9에서 구축한 `teama/booking`의 Linux AMD64 이미지 digest를 사용합니다. Queue API와 Admission Worker는 하나의 Queue ECS Service에서 실행됩니다. 두 서비스는 동일한 애플리케이션 이미지와 기존 클러스터, ALB, 앱 서브넷, Task SG 및 Endpoint를 사용합니다.
 
 ## 정적 검증
 
@@ -101,7 +101,7 @@ terraform plan -input=false -lock-timeout=60s -var-file=environments/mvp.tfvars
 | 방식 | 필요한 구성 | 과금 및 운영 |
 | --- | --- | --- |
 | NAT Gateway | Public NAT Subnet C, IGW 기본 경로, NAT Gateway와 EIP, App Route Table의 기본 경로 | Gateway 시간, 처리 GB, 공인 IPv4, 필요 시 AZ 간 전송 비용. C에만 두면 A 워크로드가 C 경로에 의존합니다. 외부 API 등 일반 인터넷 목적지에 접근할 수 있습니다. |
-| VPC Endpoint | A/C App Subnet에 ECR API·DKR·Logs Interface Endpoint, App Route Table에 S3 Gateway Endpoint, 사설 DNS 및 TCP 443 SG 규칙. DB secret 사용 시 Secrets Manager Interface Endpoint 추가. | 기본 Interface Endpoint 3개 × 2 AZ, DB secret 사용 시 4개 × 2 AZ에 시간 및 처리 GB 요금이 적용됩니다. S3 Gateway Endpoint 자체의 시간·처리 요금은 없습니다. 허용한 AWS 서비스 경로를 사설망에서 운영합니다. |
+| VPC Endpoint | A/C App Subnet에 ECR API·DKR·Logs Interface Endpoint, App Route Table에 S3 Gateway Endpoint, 사설 DNS 및 TCP 443 SG 규칙. Booking 또는 생성 대상 Queue Service에 Secret 참조가 있고 ECS 스택에 관리 권한이 있을 때 Secrets Manager Interface Endpoint 추가. | 기본 Interface Endpoint 3개 × 2 AZ, Secrets Manager Endpoint 포함 시 4개 × 2 AZ에 시간 및 처리 GB 요금이 적용됩니다. S3 Gateway Endpoint 자체의 시간·처리 요금은 없습니다. 허용한 AWS 서비스 경로를 사설망에서 운영합니다. |
 
 MVP에는 **VPC Endpoint**를 기본값으로 선택했습니다. 현재 요구하는 AWS 서비스 경로를 제공하면서 App Subnet에 인터넷 기본 경로를 추가할 필요가 없습니다. AZ당 Interface Endpoint 수에 따라 NAT보다 고정 비용이 높을 수 있으므로, 실제 트래픽으로 서울 리전 견적을 비교합니다. App Subnet의 egress가 별도로 준비되어 있다면 `manage_vpc_endpoints = false`로 이 스택의 Endpoint 생성을 끌 수 있습니다. 적용 이후 이 값을 끄면 스택이 소유한 Endpoint 삭제가 계획되므로 먼저 대체 경로를 검증합니다.
 
@@ -114,7 +114,7 @@ MVP에는 **VPC Endpoint**를 기본값으로 선택했습니다. 현재 요구�
 1. `environments/mvp.tfvars.example`을 로컬 `.tfvars`로 복사해 확인된 SG ID와 ECR digest를 채웁니다. 기본 Task 크기는 테스트용 0.25 vCPU·512 MiB이며, JVM과 연결 풀의 메모리 사용량을 보고 조정합니다. ECR lifecycle policy가 현재 및 롤백용 digest를 보존하는지도 확인합니다.
 2. 기존 ALB SG는 승인된 소스에서 TCP 80 인바운드, Task SG로 TCP 8080 아웃바운드를 허용해야 합니다. Task SG는 ALB SG에서 8080 인바운드, Endpoint SG 및 S3 관리형 Prefix List로 TCP 443 아웃바운드를 허용해야 합니다. Endpoint SG는 Task SG에서 TCP 443 인바운드를 허용해야 합니다. DB 연결에는 Task SG에서 DB SG로의 아웃바운드와 DB SG에서 Task SG로부터의 인바운드가 필요합니다. NACL 및 VPC 사설 DNS도 확인합니다.
 3. PostgreSQL 및 스키마를 준비하고 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`에 대응하는 Secrets Manager ARN 또는 JSON 키 선택자를 `db_secret_value_from`에 지정합니다. 실행 역할의 ECR pull, CloudWatch Logs 기록, `secretsmanager:GetSecretValue` 및 고객 관리형 KMS 키 사용 시 `kms:Decrypt` 권한을 확인합니다. 역할 신뢰 정책에는 ECS Task 서비스가 필요합니다. Secret 원문은 Terraform 입력 및 State에 넣지 않습니다.
-   DB를 준비하기 전에는 `desired_count = 0`과 빈 `db_secret_value_from`으로 계획할 수 있습니다. 이 경우 Task Definition에 DB 시크릿을 주입하지 않고 Secrets Manager Endpoint도 계획에 포함되지 않습니다. Spring Boot의 `prod` 프로필은 DB 설정과 준비된 스키마를 사용합니다.
+   DB를 준비하기 전에는 `desired_count = 0`과 빈 `db_secret_value_from`으로 계획할 수 있습니다. 이 경우 Booking Task Definition에 DB Secret을 주입하지 않습니다. Queue에도 Secret 참조가 없으면 Secrets Manager Endpoint를 생성하지 않습니다. Spring Boot의 `prod` 프로필은 DB 설정과 준비된 스키마를 사용합니다.
 4. 이미지, DB, SG, 네트워크 준비 후에만 `desired_count`를 1 이상으로 설정합니다. ALB는 IP 타깃과 `/actuator/health`의 HTTP 200을 사용합니다. 롤링 배포는 최소 정상 100%, 최대 200%와 실패 롤백을 사용합니다. 시작 유예 기본값은 120초이며 기존 운영 스택에는 확인된 값을 `booking_health_check_grace_period_seconds`로 지정합니다. 롤백에는 이전에 완료된 배포가 필요합니다. AZ 장애 대응이 필요하면 Task 2개와 여유 IP·용량을 확보합니다.
 5. CloudFront를 연결할 때 활성 상태인 Internal ALB의 `internal_alb_arn`을 VPC Origin에 사용합니다. 지원 리전, VPC에 붙은 IGW, 사설 서브넷의 여유 IPv4, 리스너 프로토콜을 확인합니다. 현재 리스너는 HTTP 80이며, HTTPS가 필요하면 인증서와 리스너를 별도로 준비합니다. CloudFront 설정 시 ALB SG에 관리형 Prefix List를 허용하고, 서비스 관리형 SG가 생성되면 해당 SG로 제한하는 절차를 검토합니다.
 6. 승인된 별도 적용 작업에서는 계획의 삭제·교체와 대상 계정을 리뷰합니다. ALB 삭제 방지를 기본 활성화했습니다. 롤링 배포 중에 필요할 수 있는 Task Definition 교체와 로그·Endpoint 삭제는 별도로 검토합니다. NAT, CloudFront, RDS, Valkey는 별도 구성 대상입니다.
@@ -135,3 +135,32 @@ Terraform은 ECS 서비스 생성과 최초 Task Definition을 담당합니다. 
 기존 리비전이 Terraform State에 있다면 먼저 현재 이미지, CPU, 메모리, 역할, 시크릿 입력을 유지한 상태에서 Plan을 확인합니다. Task Definition의 `skip_destroy = true`가 인플레이스 변경이고 리비전 교체·삭제가 없을 때에만 승인된 최초 Apply를 실행합니다. 기존 리비전을 교체할 때 Provider는 이전 State의 값을 사용하므로 교체를 같은 Apply에 포함하면 기존 리비전이 등록 해제될 수 있습니다.
 
 최초 Apply 후 동일한 리비전과 `skip_destroy = true`가 State에 기록됐는지 확인합니다. 이후 CD를 중지한 상태에서 ECS 서비스가 가리키는 활성 Task Definition의 `booking` 이미지 digest를 확인합니다. 현재 이미지를 유지하려면 그 digest를 `booking_image_digest`에 설정한 뒤 CPU 등 교체가 필요한 변경을 별도 Plan으로 검토합니다. Plan의 이미지가 활성 이미지와 일치하는지 확인한 뒤 승인된 Apply와 서비스 반영을 진행합니다. 스택을 처음 생성하는 경우에는 최초 리비전에 보존 설정이 함께 기록됩니다.
+
+## Queue 등록과 역할 전환
+
+초기 등록에는 유효한 `queue.runtime`과 다음 값을 사용합니다. 예시 파일의 기본 Queue 비활성 상태는 유지합니다.
+
+```hcl
+queue = {
+  enable_load_balancing        = true
+  create_service               = true
+  desired_count                = 0
+  route_api                    = false
+  enable_github_actions_deploy = false
+  # 승인된 runtime 입력을 추가합니다.
+}
+```
+
+`runtime.environment`에는 `SPRING_PROFILES_ACTIVE=prod,queue`, Booking과 동일한 Valkey 설정 및 `QUEUE_SCHEDULER_ENABLED=false`를 지정합니다. 승인된 동일 애플리케이션 이미지 digest, 별도의 Task Role과 Execution Role, DB Secret 참조 세 가지를 검토합니다. Worker는 `QUEUE_SCHEDULER_ENABLED` 환경변수로만 설정합니다. 직접 속성 별칭, Secret, `SPRING_APPLICATION_JSON`, 외부 설정 파일, JVM 옵션 또는 컨테이너 명령으로 스케줄러 설정을 덮어쓰지 않습니다.
+
+Terraform은 두 서비스의 인프라와 기준 Task Definition을 관리합니다. 두 ECS Service의 `ignore_changes = [task_definition]` 때문에 기준 리비전 등록만으로 활성 리비전이 바뀌지 않습니다. GitHub Actions는 활성 정의의 이미지를 배포하고, 환경변수·Worker·Role 변경은 승인된 운영 전환에서 리비전을 명시적으로 반영합니다.
+
+1. Booking은 통합 `prod`로 Queue API를 유지합니다. Queue Desired Count를 올리기 전에 서비스의 활성 리비전이 승인된 Worker 비활성 기준 정의인지 확인합니다. 다르면 승인된 ECS Service 업데이트로 리비전을 먼저 반영합니다. 기동 후 ECS 안정화, ALB Target Health, DB·Valkey 연결을 확인합니다.
+2. Booking과 Queue 양쪽 CD를 중단하고 대기 중이거나 실행 중인 배포를 정리합니다. Booking은 통합 `prod`를 유지하고 `QUEUE_SCHEDULER_ENABLED=false`인 리비전을 명시적으로 반영합니다. 이전에 Worker를 실행하던 Booking Task가 모두 종료됐는지 확인합니다.
+3. `worker_handoff_approved=true`와 Queue의 `QUEUE_SCHEDULER_ENABLED=true`로 새 기준 정의를 등록합니다. 승인된 ECS Service 업데이트로 Queue에 해당 리비전을 반영하고 Worker 동작과 Target Health를 확인합니다. 여러 Queue Task가 스케줄러를 실행할 경우 기존 Valkey Lua가 입장 갱신을 원자적으로 처리합니다.
+4. `route_api=true`로 `/api/queue`와 `/api/queue/*`를 Queue로 전환합니다. 실제 라우팅을 확인한 후 Booking에 `prod,booking` 리비전을 명시적으로 반영합니다. 인증·회원 API는 Booking에 남습니다. 세션, CSRF 및 입장 토큰의 연속성을 확인합니다.
+5. Queue 서비스가 정상이고 IAM 배포 권한이 승인된 경우에만 `queue.enable_github_actions_deploy=true`로 소유권 태그를 설정합니다. 활성 리비전과 두 서비스의 안정 상태를 확인하고 [자동 배포 설정](../../docs/ecs-cd.md)에 따라 CD를 활성화합니다.
+
+롤백 전 양쪽 CD를 중단하고 실행 중인 Job 및 ECS 배포가 끝났는지 확인합니다. Booking을 Worker가 꺼진 통합 `prod` 리비전으로 명시적으로 복귀시키고, Queue API와 Booking Target Health 확인 후 ALB 라우팅을 복구합니다. Queue Worker를 명시적 리비전 전환 또는 승인된 스케일 다운으로 중단하고 이전 Task의 종료를 확인한 뒤 Booking Worker를 다시 활성화합니다. 마지막에 ECS 안정화와 실제 요청을 확인합니다.
+
+Terraform의 인계 승인값은 실제 Worker 종료, ECS·ALB Health 또는 무중단 전환을 증명하지 않습니다. Mock 테스트는 설정을 검증합니다. 운영 배포와 부하 측정 일정은 별도로 조율합니다.

@@ -61,7 +61,7 @@ variable "manage_secrets_manager_endpoint" {
   type        = bool
   default     = true
   nullable    = false
-  description = "Allow the ECS stack to manage the Secrets Manager endpoint when DB secret selectors are set. Disable only this option when the endpoint is owned by another state."
+  description = "Allow the ECS stack to manage the Secrets Manager endpoint when Booking or a registered Queue service uses secret selectors. Disable only this option when the endpoint is owned by another state."
 }
 
 variable "execution_role_name" {
@@ -182,4 +182,163 @@ variable "enable_github_actions_deploy" {
   type        = bool
   default     = false
   description = "Advertise that the Booking ECS service is ready for GitHub Actions to deploy task revisions."
+}
+
+variable "queue" {
+  description = "Queue rollout settings. Use desired_count = 0 to stop a registered service and route_api only after operational verification."
+  type = object({
+    enable_load_balancing             = optional(bool, false)
+    create_service                    = optional(bool, false)
+    desired_count                     = optional(number, 0)
+    route_api                         = optional(bool, false)
+    worker_handoff_approved           = optional(bool, false)
+    enable_github_actions_deploy      = optional(bool, false)
+    listener_priority                 = optional(number, 100)
+    cpu                               = optional(number, 256)
+    memory                            = optional(number, 512)
+    health_check_grace_period_seconds = optional(number, 120)
+    runtime = optional(object({
+      image_uri          = string
+      execution_role_arn = string
+      task_role_arn      = string
+      environment        = map(string)
+      secret_value_from  = optional(map(string), {})
+    }))
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !var.queue.create_service || (var.queue.enable_load_balancing && var.queue.runtime != null)
+    error_message = "Creating the Queue service requires its load balancing resources and a runtime with an image, execution role, task role, and environment map."
+  }
+
+  validation {
+    condition     = var.queue.desired_count >= 0 && floor(var.queue.desired_count) == var.queue.desired_count
+    error_message = "Queue desired_count must be a nonnegative integer."
+  }
+
+  validation {
+    condition     = var.queue.desired_count == 0 || var.queue.create_service
+    error_message = "Set create_service before requesting Queue tasks."
+  }
+
+  validation {
+    condition     = !var.queue.route_api || (var.queue.create_service && var.queue.desired_count > 0)
+    error_message = "Queue API routing requires a registered Queue service and a positive desired count. Verify ECS stability, target health, and worker handoff separately."
+  }
+
+  validation {
+    condition     = var.queue.desired_count <= 0 || try(var.queue.runtime.environment["SPRING_PROFILES_ACTIVE"] == "prod,queue", false)
+    error_message = "Set SPRING_PROFILES_ACTIVE to prod,queue before starting Queue tasks."
+  }
+
+  validation {
+    condition = var.queue.desired_count <= 0 || (
+      can(regex("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$", try(var.queue.runtime.environment["VALKEY_HOST"], null))) &&
+      try(contains(["true", "false"], var.queue.runtime.environment["VALKEY_IAM_AUTH_ENABLED"]), false)
+    )
+    error_message = "Starting Queue tasks requires a Valkey hostname and VALKEY_IAM_AUTH_ENABLED set to true or false. IAM authentication uses the Queue task role."
+  }
+
+  validation {
+    condition = var.queue.desired_count <= 0 || try(alltrue([
+      for name in ["DB_URL", "DB_USERNAME", "DB_PASSWORD"] : contains(keys(var.queue.runtime.secret_value_from), name)
+    ]), false)
+    error_message = "Configure DB_URL, DB_USERNAME, and DB_PASSWORD in secret_value_from before starting Queue tasks."
+  }
+
+  validation {
+    condition = !var.queue.enable_github_actions_deploy || (
+      var.queue.create_service && var.queue.desired_count > 0 && var.queue.route_api &&
+      var.queue.worker_handoff_approved && try(var.queue.runtime.environment["QUEUE_SCHEDULER_ENABLED"] == "true", false)
+    )
+    error_message = "Enable Queue GitHub Actions deployment only after service startup, approved Worker handoff, and Queue API routing."
+  }
+
+  validation {
+    condition = alltrue(concat(
+      [for name in try(keys(var.queue.runtime.environment), []) :
+        name == "QUEUE_SCHEDULER_ENABLED" || !contains(["APPQUEUESCHEDULERENABLED", "QUEUESCHEDULERENABLED"], replace(upper(name), "/[._-]/", ""))
+      ],
+      [for name in try(keys(var.queue.runtime.secret_value_from), []) :
+        !contains(["APPQUEUESCHEDULERENABLED", "QUEUESCHEDULERENABLED"], replace(upper(name), "/[._-]/", ""))
+      ]
+    ))
+    error_message = "Set the Worker only through QUEUE_SCHEDULER_ENABLED in the Queue environment. Scheduler aliases and Secret selectors are prohibited."
+  }
+
+  validation {
+    condition = var.queue.desired_count == 0 || (
+      try(var.queue.runtime.environment["QUEUE_SCHEDULER_ENABLED"] == "false", false) ||
+      (var.queue.worker_handoff_approved && try(var.queue.runtime.environment["QUEUE_SCHEDULER_ENABLED"] == "true", false))
+    )
+    error_message = "Set QUEUE_SCHEDULER_ENABLED explicitly to false for verification, or to true after approving the worker handoff."
+  }
+
+  validation {
+    condition     = !var.queue.route_api || (var.queue.worker_handoff_approved && try(var.queue.runtime.environment["QUEUE_SCHEDULER_ENABLED"] == "true", false))
+    error_message = "Enable Queue API routing only after approving the worker handoff and enabling the Queue scheduler."
+  }
+
+  validation {
+    condition = anytrue([
+      for cpu, memory in {
+        256   = [512, 1024, 2048]
+        512   = range(1024, 4097, 1024)
+        1024  = range(2048, 8193, 1024)
+        2048  = range(4096, 16385, 1024)
+        4096  = range(8192, 30721, 1024)
+        8192  = range(16384, 61441, 4096)
+        16384 = range(32768, 122881, 8192)
+        32768 = [61440, 122880, 249856]
+      } : tostring(var.queue.cpu) == cpu && contains(memory, var.queue.memory)
+    ])
+    error_message = "Use a supported Linux Fargate CPU (units) and memory (MiB) combination."
+  }
+
+  validation {
+    condition = var.queue.runtime == null ? true : can(regex(
+      "^${var.aws_account_id}[.]dkr[.]ecr[.]${var.aws_region}[.]amazonaws[.]com/teama/(booking|queue)@sha256:[0-9a-f]{64}$",
+      var.queue.runtime.image_uri
+    ))
+    error_message = "Use a SHA-256 digest URI from the configured account and region's teama/booking or teama/queue repository."
+  }
+
+  validation {
+    condition = var.queue.runtime == null ? true : (
+      alltrue([
+        for arn in [var.queue.runtime.execution_role_arn, var.queue.runtime.task_role_arn] :
+        can(regex("^arn:aws:iam::${var.aws_account_id}:role/[^[:space:]:*?]+$", arn))
+      ]) && var.queue.runtime.execution_role_arn != var.queue.runtime.task_role_arn
+    )
+    error_message = "Provide distinct Queue execution and task role ARNs from the configured AWS account."
+  }
+
+  validation {
+    condition = var.queue.runtime == null ? true : (
+      var.queue.runtime.environment == null ? false : length(setintersection(
+        toset(keys(var.queue.runtime.environment)), toset(keys(var.queue.runtime.secret_value_from))
+        )) == 0 && alltrue([
+        for selector in values(var.queue.runtime.secret_value_from) :
+        can(regex("^arn:aws:secretsmanager:${var.aws_region}:${var.aws_account_id}:secret:[^[:space:]:]+(:[^[:space:]:]*){0,3}$", selector))
+      ])
+    )
+    error_message = "Provide an environment map for non-secret settings and use same-account, same-region Secrets Manager ARN selectors under distinct environment names."
+  }
+
+  validation {
+    condition = var.queue.runtime == null ? true : (
+      var.queue.runtime.environment == null ? true : alltrue([
+        for name, value in var.queue.runtime.environment :
+        value != null && !contains(["DB_PASSWORD", "VALKEY_PASSWORD"], upper(name))
+      ])
+    )
+    error_message = "Use non-null environment values and put DB_PASSWORD and VALKEY_PASSWORD selectors in secret_value_from."
+  }
+
+  validation {
+    condition     = var.queue.listener_priority >= 1 && var.queue.listener_priority <= 50000 && floor(var.queue.listener_priority) == var.queue.listener_priority
+    error_message = "Queue listener_priority must be an integer between 1 and 50000."
+  }
 }

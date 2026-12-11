@@ -164,8 +164,8 @@ run "initial_infrastructure_without_runtime_inputs" {
   command = plan
 
   assert {
-    condition     = aws_ecs_service.booking.desired_count == 0
-    error_message = "Initial infrastructure can be created before production runtime inputs are ready."
+    condition     = aws_ecs_service.booking.desired_count == 0 && keys(aws_vpc_endpoint.interface) == ["ecr.api", "ecr.dkr", "logs"]
+    error_message = "Initial infrastructure without Booking or Queue secrets must keep only the baseline endpoints."
   }
 }
 
