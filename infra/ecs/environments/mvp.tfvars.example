@@ -17,3 +17,49 @@ manage_vpc_endpoints   = true
 desired_count        = 0
 spring_profile       = "prod"
 db_secret_value_from = {}
+
+# Booking runtime inputs (required for a running prod service).
+# Set the grace period to the approved live
+# value. Use false for the Secrets Manager endpoint only if another state owns it.
+# spring_profile                            = "prod,booking" # After Queue routing cutover.
+# booking_health_check_grace_period_seconds = 240
+# booking_task_role_arn                     = "<approved-booking-task-role-arn>"
+# booking_valkey = {
+#   host             = "<approved-valkey-host>"
+#   iam_auth_enabled = true
+# }
+# manage_secrets_manager_endpoint = false
+
+# Confirm the listener priority before enabling Queue load balancing.
+# Supply a runtime object with an approved digest URI, distinct role ARNs,
+# non-secret environment settings, and any required Secrets Manager selectors
+# before registering the Queue service.
+# Set QUEUE_SCHEDULER_ENABLED = "false" in the runtime environment for initial
+# verification. Approve the worker handoff before enabling the Queue scheduler.
+# The initial listener rule attaches the target group for health checks only.
+queue = {
+  enable_load_balancing        = false
+  create_service               = false
+  desired_count                = 0
+  route_api                    = false
+  enable_github_actions_deploy = false
+}
+
+# Add this runtime block inside queue only when preparing the service.
+# Use the approved Linux AMD64 application digest and distinct same-account roles.
+# runtime = {
+#   image_uri          = "<approved-application-image-digest-uri>"
+#   execution_role_arn = "<approved-queue-execution-role-arn>"
+#   task_role_arn      = "<approved-queue-task-role-arn>"
+#   environment = {
+#     SPRING_PROFILES_ACTIVE  = "prod,queue"
+#     QUEUE_SCHEDULER_ENABLED = "false"
+#     VALKEY_HOST             = "<same-approved-valkey-host-as-booking>"
+#     VALKEY_IAM_AUTH_ENABLED = "true"
+#   }
+#   secret_value_from = {
+#     DB_URL      = "<approved-db-url-secret-selector>"
+#     DB_USERNAME = "<approved-db-username-secret-selector>"
+#     DB_PASSWORD = "<approved-db-password-secret-selector>"
+#   }
+# }

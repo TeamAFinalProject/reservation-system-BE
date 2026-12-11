@@ -17,6 +17,17 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # 대기열 통합 테스트용 Valkey (로컬 compose.yaml과 같은 버전)
+    services:
+      valkey:
+        image: valkey/valkey:8.1.11
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
     steps:
       - name: Check out code
         uses: actions/checkout@v7.0.1
@@ -35,3 +46,5 @@ jobs:
 
       - name: Build and test
         run: ./gradlew --no-daemon clean build
+        env:
+          RUN_VALKEY_TESTS: 'true'
