@@ -86,7 +86,17 @@ run "running" {
         image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         execution_role_arn = "arn:aws:iam::111122223333:role/execution"
         task_role_arn      = "arn:aws:iam::111122223333:role/task"
-        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
       }
       desired_count = 1
     }
@@ -95,9 +105,33 @@ run "running" {
     condition     = aws_ecs_service.queue[0].desired_count == 1 && anytrue([for c in aws_lb_listener_rule.queue[0].condition : length(c.source_ip) == 1])
     error_message = "Unexpected Queue plan for running."
   }
+  assert {
+    condition = (
+      tomap({ for env in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].environment : env.name => env.value }) ==
+      var.queue.runtime.environment &&
+      tomap({ for secret in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].secrets : secret.name => secret.valueFrom }) ==
+      var.queue.runtime.secret_value_from &&
+      aws_ecs_task_definition.queue[0].task_role_arn == var.queue.runtime.task_role_arn &&
+      aws_ecs_task_definition.queue[0].execution_role_arn == var.queue.runtime.execution_role_arn
+    )
+    error_message = "Queue task definition must preserve runtime, secret selectors, and distinct roles."
+  }
 }
 run "live" {
   command = plan
+
+  override_resource {
+    target          = aws_ecs_task_definition.queue[0]
+    override_during = plan
+    values          = { arn = "arn:aws:ecs:ap-northeast-2:111122223333:task-definition/queue:1" }
+  }
+
+  override_resource {
+    target          = aws_lb_target_group.booking
+    override_during = plan
+    values          = { arn = "arn:aws:elasticloadbalancing:ap-northeast-2:111122223333:targetgroup/booking/0000000000000000" }
+  }
+
   variables {
     queue = {
       enable_load_balancing = true
@@ -106,9 +140,19 @@ run "live" {
         image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         execution_role_arn = "arn:aws:iam::111122223333:role/execution"
         task_role_arn      = "arn:aws:iam::111122223333:role/task"
-        environment        = { QUEUE_SCHEDULER_ENABLED = "true" }
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "true"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
       }
-      desired_count           = 1
+      desired_count           = 2
       worker_handoff_approved = true
       route_api               = true
     }
@@ -116,6 +160,15 @@ run "live" {
   assert {
     condition     = length(aws_lb_listener_rule.queue[0].condition) == 1 && toset(one(one(aws_lb_listener_rule.queue[0].condition).path_pattern).values) == toset(["/api/queue", "/api/queue/*"])
     error_message = "Unexpected Queue plan for live."
+  }
+  assert {
+    condition = (
+      aws_ecs_service.queue[0].desired_count == 2 &&
+      aws_ecs_service.queue[0].task_definition == aws_ecs_task_definition.queue[0].arn &&
+      one([for env in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].environment : env.value if env.name == "QUEUE_SCHEDULER_ENABLED"]) == "true" &&
+      aws_lb_listener.http.default_action[0].target_group_arn == aws_lb_target_group.booking.arn
+    )
+    error_message = "Both Queue tasks use one worker-enabled task definition, and the listener default still targets Booking."
   }
 }
 run "booking_image" {
@@ -282,7 +335,17 @@ run "restore_booking_routing" {
         image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         execution_role_arn = "arn:aws:iam::111122223333:role/execution"
         task_role_arn      = "arn:aws:iam::111122223333:role/task"
-        environment        = { QUEUE_SCHEDULER_ENABLED = "true" }
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "true"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
       }
       desired_count           = 1
       worker_handoff_approved = true
@@ -324,7 +387,16 @@ run "missing_worker_setting" {
         image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         execution_role_arn = "arn:aws:iam::111122223333:role/execution"
         task_role_arn      = "arn:aws:iam::111122223333:role/task"
-        environment        = {}
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
       }
       desired_count = 1
     }
@@ -342,7 +414,17 @@ run "worker_without_handoff" {
         image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         execution_role_arn = "arn:aws:iam::111122223333:role/execution"
         task_role_arn      = "arn:aws:iam::111122223333:role/task"
-        environment        = { QUEUE_SCHEDULER_ENABLED = "true" }
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "true"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
       }
       desired_count           = 1
       worker_handoff_approved = false
@@ -361,7 +443,17 @@ run "route_without_worker" {
         image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         execution_role_arn = "arn:aws:iam::111122223333:role/execution"
         task_role_arn      = "arn:aws:iam::111122223333:role/task"
-        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
       }
       desired_count = 1
       route_api     = true
@@ -493,6 +585,254 @@ run "environment_secret_collision" {
         environment        = { DB_URL = "placeholder" }
         secret_value_from  = { DB_URL = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture" }
       }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "missing_queue_profile" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "integrated_queue_profile" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "booking_queue_profile" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,booking"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "mixed_queue_profile" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,booking,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "missing_queue_valkey_host" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "empty_queue_valkey_host" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = ""
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "missing_queue_valkey_iam_flag" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "invalid_queue_valkey_iam_flag" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "yes"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count = 1
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "missing_queue_database_secret" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+        }
+      }
+      desired_count = 1
     }
   }
   expect_failures = [var.queue]

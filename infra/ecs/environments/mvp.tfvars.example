@@ -31,3 +31,22 @@ queue = {
   desired_count         = 0
   route_api             = false
 }
+
+# Add this runtime block inside queue only when preparing the service.
+# Use the approved Linux AMD64 application digest and distinct same-account roles.
+# runtime = {
+#   image_uri          = "<approved-application-image-digest-uri>"
+#   execution_role_arn = "<approved-queue-execution-role-arn>"
+#   task_role_arn      = "<approved-queue-task-role-arn>"
+#   environment = {
+#     SPRING_PROFILES_ACTIVE  = "prod,queue"
+#     QUEUE_SCHEDULER_ENABLED = "false"
+#     VALKEY_HOST             = "<same-approved-valkey-host-as-booking>"
+#     VALKEY_IAM_AUTH_ENABLED = "true"
+#   }
+#   secret_value_from = {
+#     DB_URL      = "<approved-db-url-secret-selector>"
+#     DB_USERNAME = "<approved-db-username-secret-selector>"
+#     DB_PASSWORD = "<approved-db-password-secret-selector>"
+#   }
+# }

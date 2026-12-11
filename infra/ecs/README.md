@@ -2,7 +2,7 @@
 
 Terraform으로 기존 VPC, Subnet, Security Group, IAM Role, ECR을 data source로 조회하고, 이 스택이 관리할 리소스만 별도로 정의합니다. Provider 잠금 파일과 환경별 변수 파일을 사용할 수 있고, AWS에 접속하지 않고도 구성과 Provider 스키마를 검증할 수 있어 Terraform을 선택했습니다.
 
-`develop`의 Gradle 모듈과 Spring Boot 진입점은 각각 하나입니다. Booking 서비스는 PR #9에서 구축한 `teama/booking`의 Linux AMD64 이미지 digest를 사용합니다. Queue Worker는 독립 실행 단위가 준비된 뒤 별도 Task Definition과 Service로 추가합니다.
+`develop`의 Gradle 모듈과 Spring Boot 진입점은 각각 하나입니다. Booking 서비스는 PR #9에서 구축한 `teama/booking`의 Linux AMD64 이미지 digest를 사용합니다. Queue API와 Admission Worker는 하나의 Queue ECS Service에서 실행됩니다. 두 서비스는 동일한 애플리케이션 이미지와 기존 클러스터, ALB, 앱 서브넷, Task SG 및 Endpoint를 사용합니다.
 
 ## 정적 검증
 
@@ -131,3 +131,15 @@ Terraform은 ECS 서비스 생성과 최초 Task Definition을 담당합니다. 
 기존 리비전이 Terraform State에 있다면 먼저 현재 이미지, CPU, 메모리, 역할, 시크릿 입력을 유지한 상태에서 Plan을 확인합니다. Task Definition의 `skip_destroy = true`가 인플레이스 변경이고 리비전 교체·삭제가 없을 때에만 승인된 최초 Apply를 실행합니다. 기존 리비전을 교체할 때 Provider는 이전 State의 값을 사용하므로 교체를 같은 Apply에 포함하면 기존 리비전이 등록 해제될 수 있습니다.
 
 최초 Apply 후 동일한 리비전과 `skip_destroy = true`가 State에 기록됐는지 확인합니다. 이후 CD를 중지한 상태에서 ECS 서비스가 가리키는 활성 Task Definition의 `booking` 이미지 digest를 확인합니다. 현재 이미지를 유지하려면 그 digest를 `booking_image_digest`에 설정한 뒤 CPU 등 교체가 필요한 변경을 별도 Plan으로 검토합니다. Plan의 이미지가 활성 이미지와 일치하는지 확인한 뒤 승인된 Apply와 서비스 반영을 진행합니다. 스택을 처음 생성하는 경우에는 최초 리비전에 보존 설정이 함께 기록됩니다.
+
+## Queue 등록과 역할 전환
+
+Queue 초기 등록은 `create_service = true`, `desired_count = 0`, `route_api = false`로 진행합니다. 기동 전에 `queue.runtime.environment`에 `SPRING_PROFILES_ACTIVE=prod,queue`, Booking과 동일한 Valkey 호스트 및 IAM 인증 설정, `QUEUE_SCHEDULER_ENABLED=false`를 지정합니다. 승인된 동일 애플리케이션 이미지 digest, 각각의 Task Role과 Execution Role, 기존 DB의 필수 Secret 참조 세 개를 검토합니다. IAM 인증 연결과 DB 연결은 실제 Task에서 검증합니다.
+
+1. 기존 Booking은 통합 `prod`와 Queue API를 유지합니다. Queue Service를 먼저 기동하고 Worker를 끈 상태에서 ECS 안정화, ALB Target Health 및 의존성 연결을 확인합니다.
+2. Booking 자동 CD를 조율해 중단합니다. 승인된 별도 배포에서 Booking의 통합 `prod`를 유지하면서 `QUEUE_SCHEDULER_ENABLED=false`로 전환합니다. 기존 활성 Task Definition을 복제하는 CD 계약과 Terraform의 `ignore_changes` 때문에 Terraform 입력만 변경해도 Booking 서비스가 전환되지는 않습니다. 이전에 Worker를 실행하던 Booking Task가 모두 종료됐는지 확인합니다.
+3. 인계 후 `worker_handoff_approved=true`와 Queue의 `QUEUE_SCHEDULER_ENABLED=true`를 적용하고 안정화를 기다립니다. Queue Task가 여러 개면 각 Task의 스케줄러가 실행되며 입장 갱신은 기존 Valkey Lua 스크립트가 원자적으로 처리합니다.
+4. Queue 동작과 Target Health를 확인한 뒤 `route_api=true`로 `/api/queue`와 `/api/queue/*`를 전환합니다. 전파와 실제 라우팅을 확인한 후 Booking을 `prod,booking`으로 전환합니다. 인증·회원 API는 Booking에 남습니다. 공개 경로에서 세션, CSRF 및 입장 토큰 연속성을 확인한 후 CD를 재개합니다.
+5. 롤백 시 기존 리비전을 보존하고, 먼저 Booking을 통합 `prod`와 Worker 비활성 설정으로 복귀시킵니다. Booking에서 Queue API와 Target Health를 확인한 뒤 Queue 라우팅을 철회합니다. Queue Worker의 중단과 이전 Task 종료를 확인한 뒤에만 Booking Worker를 다시 켭니다. ECS 안정화와 실제 요청 검증까지 완료해야 롤백으로 판단합니다.
+
+Terraform의 인계 승인값은 실제 Worker 중단, ECS/ALB Health 또는 무중단 전환을 증명하지 않습니다. Mock 테스트는 구성만 검증합니다. 배포 일정과 분리 전후 부하 측정 순서는 운영 작업에서 조율합니다.

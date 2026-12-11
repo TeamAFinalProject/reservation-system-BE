@@ -165,6 +165,26 @@ variable "queue" {
   }
 
   validation {
+    condition     = var.queue.desired_count <= 0 || try(var.queue.runtime.environment["SPRING_PROFILES_ACTIVE"] == "prod,queue", false)
+    error_message = "Set SPRING_PROFILES_ACTIVE to prod,queue before starting Queue tasks."
+  }
+
+  validation {
+    condition = var.queue.desired_count <= 0 || (
+      can(regex("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$", try(var.queue.runtime.environment["VALKEY_HOST"], null))) &&
+      try(contains(["true", "false"], var.queue.runtime.environment["VALKEY_IAM_AUTH_ENABLED"]), false)
+    )
+    error_message = "Starting Queue tasks requires a Valkey hostname and VALKEY_IAM_AUTH_ENABLED set to true or false. IAM authentication uses the Queue task role."
+  }
+
+  validation {
+    condition = var.queue.desired_count <= 0 || try(alltrue([
+      for name in ["DB_URL", "DB_USERNAME", "DB_PASSWORD"] : contains(keys(var.queue.runtime.secret_value_from), name)
+    ]), false)
+    error_message = "Configure DB_URL, DB_USERNAME, and DB_PASSWORD in secret_value_from before starting Queue tasks."
+  }
+
+  validation {
     condition = var.queue.desired_count == 0 || (
       try(var.queue.runtime.environment["QUEUE_SCHEDULER_ENABLED"] == "false", false) ||
       (var.queue.worker_handoff_approved && try(var.queue.runtime.environment["QUEUE_SCHEDULER_ENABLED"] == "true", false))
