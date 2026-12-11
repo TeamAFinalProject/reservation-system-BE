@@ -19,6 +19,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 
@@ -60,18 +62,33 @@ class FrontendOpenApiTest {
                 "/api/queue", "/api/slots/dates", "/api/slots", "/api/slots/",
                 "/api/reservations", "/api/reservations/me", "/api/reservations/{reservationId}");
 
+        var mappedOperations = new HashSet<String>();
         requestMappingHandlerMapping.getHandlerMethods().forEach((mapping, handler) -> {
-            if (!handler.getBeanType().getPackageName().startsWith("com.asbg.backend.domain.")) {
-                return;
+            if (handler.getBeanType().getPackageName().startsWith("com.asbg.backend.domain.")) {
+                mapping.getPatternValues().forEach(path -> mapping.getMethodsCondition().getMethods()
+                        .forEach(method -> mappedOperations.add(method.name().toLowerCase(Locale.ROOT) + " " + path)));
             }
-            mapping.getPatternValues().forEach(path -> mapping.getMethodsCondition().getMethods()
-                    .forEach(method -> assertThat(paths.path(path).has(method.name().toLowerCase(Locale.ROOT)))
-                            .as("%s %s", method, path).isTrue()));
         });
+        var documentedOperations = new HashSet<String>();
+        for (Map.Entry<String, JsonNode> path : paths.properties()) {
+            for (String method : path.getValue().propertyNames()) {
+                if (List.of("get", "post", "put", "patch", "delete", "head", "options", "trace").contains(method)) {
+                    documentedOperations.add(method + " " + path.getKey());
+                }
+            }
+        }
+        assertThat(documentedOperations).isEqualTo(mappedOperations);
+        assertLocalReferences(spec, spec);
         assertThat(spec.at("/servers/0/url").asString()).isEqualTo("/");
         assertMemberContract(spec);
         var queue = paths.path("/api/queue");
+        assertThat(spec.at("/components/responses/ServiceUnavailable/content/application~1json/schema/$ref").asString())
+                .isEqualTo("#/components/schemas/BaseResponse");
+        assertThat(spec.at("/components/responses/ServiceUnavailable/content/application~1json/example/code").asString())
+                .isEqualTo("COMMON_503");
         for (String method : List.of("get", "post", "delete")) {
+            assertThat(queue.path(method).at("/responses/503/$ref").asString())
+                    .isEqualTo("#/components/responses/ServiceUnavailable");
             assertThat(queue.path(method).path("parameters")).anySatisfy(
                     parameter -> assertRequiredHeader(parameter, "X-Browser-Id"));
         }
@@ -82,18 +99,34 @@ class FrontendOpenApiTest {
         var reservation = paths.path("/api/reservations").path("post").path("parameters");
         assertThat(reservation).anySatisfy(parameter -> assertRequiredHeader(parameter, "X-CSRF-TOKEN"));
 
-        // The service enforces admission even while the existing spec marks this header optional.
         for (String path : List.of("/api/slots", "/api/slots/", "/api/slots/dates", "/api/reservations")) {
             String method = path.equals("/api/reservations") ? "post" : "get";
-            assertThat(paths.path(path).path(method).path("parameters"))
-                    .anySatisfy(parameter -> assertHeader(parameter, "X-Admission-Token"));
+            var operation = paths.path(path).path(method);
+            assertThat(operation.path("parameters"))
+                    .anySatisfy(parameter -> assertRequiredHeader(parameter, "X-Admission-Token"));
+            assertThat(operation.at("/security/0").has("sessionCookie")).isTrue();
         }
         verify(redisConnectionFactory, never()).getConnection();
         verify(redisConnectionFactory, never()).getReactiveConnection();
 
-        String output = System.getenv("FRONTEND_OPENAPI_OUTPUT");
+        String output = System.getProperty("frontend.openapi.output", System.getenv("FRONTEND_OPENAPI_OUTPUT"));
         if (output != null && !output.isBlank()) {
-            Files.write(Path.of(output), document);
+            Path destination = Path.of(output);
+            Files.createDirectories(destination.toAbsolutePath().getParent());
+            Files.write(destination, document);
+        }
+    }
+
+    private static void assertLocalReferences(JsonNode spec, JsonNode node) {
+        if (node.isObject()) {
+            var reference = node.path("$ref").asString("");
+            if (reference.startsWith("#/")) {
+                assertThat(spec.at(reference.substring(1)).isMissingNode())
+                        .as("Local OpenAPI reference %s", reference).isFalse();
+            }
+        }
+        for (JsonNode child : node) {
+            assertLocalReferences(spec, child);
         }
     }
 

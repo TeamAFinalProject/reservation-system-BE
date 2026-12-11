@@ -4,6 +4,7 @@ WORKDIR /workspace
 COPY gradlew build.gradle settings.gradle ./
 COPY gradle/wrapper/ gradle/wrapper/
 COPY src/main/ src/main/
+COPY src/test/ src/test/
 RUN sh ./gradlew --no-daemon bootJar
 
 FROM eclipse-temurin:21-jre-noble@sha256:ac595159aa2209f07a2331efa8a8ce4278b77a7b76a9365a0f173786d5067a9e

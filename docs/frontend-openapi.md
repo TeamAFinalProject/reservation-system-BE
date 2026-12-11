@@ -2,21 +2,22 @@
 
 ## 명세 생성
 
-Java 21 환경에서 명세를 공유할 소스 커밋의 작업 트리로 이동한 뒤 실행합니다. 환경 변수는 저장소 밖의 새 파일을 가리킵니다.
+Java 21에서 `./gradlew --no-daemon generateFrontendOpenApi`를 실행하면 `build/generated/frontend-openapi/openapi/frontend.json`을 생성합니다. `bootJar`와 Docker 빌드는 같은 작업을 실행하고 결과를 JAR의 `BOOT-INF/classes/openapi/frontend.json`에 포함합니다. 명세 생성에는 인메모리 H2와 Redis 연결 대역만 사용하며 Worker와 AWS IAM 인증은 비활성화됩니다.
 
-```sh
-umask 077
-openapi_dir=$(mktemp -d)
-FRONTEND_OPENAPI_OUTPUT="$openapi_dir/openapi.json" RUN_VALKEY_TESTS=false \
-  ./gradlew --no-daemon test --tests '*FrontendOpenApiTest' --rerun-tasks
-printf '%s\n' "$openapi_dir/openapi.json"
-git rev-parse HEAD
-git status --short
-```
+통합 테스트 프로필에서 Springdoc이 전체 API를 스캔하므로, 운영 Booking이 `prod,booking`으로 실행되어도 Queue API 명세가 포함됩니다. 파일은 소스와 함께 빌드되며, 운영에서 Booking이 제공하는 Swagger UI가 이 파일을 읽습니다.
 
-Springdoc의 실제 JSON 응답을 저장합니다. 생성 테스트는 인메모리 H2와 Redis 연결 대역을 사용하며 Worker, AWS IAM 인증, MockMvc 요청 필터를 비활성화합니다. 세션 및 CSRF 동작은 기존 보안 테스트에서 별도로 검증합니다.
+## 운영 Swagger 활성화
 
-공유할 때 생성 날짜, 기준 커밋, 미커밋 변경 포함 여부, JSON의 `openapi`와 `info.version`, 확인된 배포 리비전을 함께 기록합니다. `info.version`은 명세 버전입니다. 배포된 이미지나 ECS 리비전의 식별자는 별도로 확인합니다.
+운영에서는 `SWAGGER_ENABLED` 기본값이 `false`입니다. 팀이 명세 공개를 승인한 뒤 Booking 활성 Task Definition에만 `SWAGGER_ENABLED=true`를 적용합니다. 통합 `prod`와 `prod,booking`에서 동작하며 `prod,queue`에는 공개하지 않습니다. 아래 주소는 활성화 이후 사용하는 운영 경로입니다.
+
+| 용도 | 경로 |
+| --- | --- |
+| Swagger 진입점 | `https://d1bocbc1l12vyx.cloudfront.net/swagger-ui.html` |
+| Swagger UI | `/swagger-ui/index.html` |
+| 전체 명세 JSON | `/openapi/frontend.json` |
+| UI 설정 | `/v3/api-docs/swagger-config` |
+
+활성화 시 문서 경로의 GET·HEAD를 공개합니다. 실제 API에는 기존 세션 인증, CSRF 및 입장 토큰 정책이 적용됩니다. 운영 활성화 전에 팀 승인과 현재 Booking 리비전·이미지 확인을 마칩니다. 기존 CD는 활성 정의의 이미지만 바꾸므로, 환경변수만 바꾼 새 정의는 승인된 ECS 서비스 업데이트로 명시적으로 반영합니다. 이미지 배포를 먼저 확인하고 해당 정의의 이미지와 기존 설정을 보존한 채 플래그를 추가하는 편이 원인 분리에 유리합니다. CD와 수동 리비전 전환이 겹치지 않도록 조율합니다.
 
 ## API 명세 열람
 
@@ -24,9 +25,9 @@ Springdoc의 실제 JSON 응답을 저장합니다. 생성 테스트는 인메�
 
 ## 실제 API 호출
 
-`servers: /`는 문서에 특정 환경의 호스트를 고정하지 않기 위한 설정입니다. 별도 출처의 편집기에서 열면 이 상대 경로가 운영 API를 자동으로 가리키지 않습니다. 실제 호출에는 제한 공유용 가이드에서 확인한 CloudFront HTTPS 주소를 명시적으로 지정합니다.
+`servers: /`는 문서에 특정 환경의 호스트를 고정하지 않기 위한 설정입니다. 별도 출처의 편집기에서 열면 이 상대 경로가 운영 API를 자동으로 가리키지 않습니다. 운영 Swagger UI에서는 이 상대 경로가 동일 CloudFront HTTPS 출처를 사용합니다. 별도 출처의 도구에서 실제 호출을 검증할 때는 운영 API 주소를 명시합니다.
 
-브라우저에서 별도 출처로 호출할 때는 서버의 CORS 허용 Origin, 요청의 credentials 설정, 쿠키의 SameSite 조건을 확인합니다. Swagger `Try it out`의 운영 동작은 아직 검증하지 않았습니다. 운영 호출 검증은 승인된 테스트 계정과 테스트 데이터로 진행합니다.
+브라우저에서 별도 출처로 호출할 때는 서버의 CORS 허용 Origin, 요청의 credentials 설정, 쿠키의 SameSite 조건을 확인합니다. Swagger에서 각 API의 `Try it out`을 선택한 후 아래 순서로 호출합니다. 운영 동작 검증은 문서 활성화 후 진행합니다. 운영 호출 검증은 승인된 테스트 계정과 테스트 데이터로 진행합니다.
 
 ## 세션과 CSRF
 
@@ -46,3 +47,5 @@ Springdoc의 실제 JSON 응답을 저장합니다. 생성 테스트는 인메�
 ## 응답 처리
 
 JSON 응답은 `success`, `code`, `message`, `data`를 사용합니다. 성공은 `COMMON_SUCCESS`이며, 입력 검증 오류에는 `data.errors`의 필드별 상세가 포함될 수 있습니다. HTTP 상태와 `code`를 함께 확인합니다. 예를 들어 `401`은 로그인·세션 확인, `403`은 CSRF 또는 입장 자격 등 세부 코드 확인이 필요합니다. `204`는 JSON 파싱을 건너뜁니다.
+
+입력 오류는 `400`, 미인증은 `401`, CSRF·입장 토큰 또는 권한 오류는 `403`, 정책·상태 충돌은 `409`, 일시적인 저장소 장애는 `503`입니다. 토큰과 비밀번호를 Swagger 설정, 로그 또는 공유 문서에 저장하지 않습니다.

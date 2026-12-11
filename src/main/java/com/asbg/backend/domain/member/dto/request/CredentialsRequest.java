@@ -11,8 +11,7 @@ public record CredentialsRequest(
         String username,
         @NotNull @BcryptPassword
         @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
-        @Schema(accessMode = Schema.AccessMode.WRITE_ONLY, description = "UTF-8 기준 최대 72바이트",
-                example = "test1234!")
+        @Schema(accessMode = Schema.AccessMode.WRITE_ONLY, description = "UTF-8 기준 최대 72바이트")
         String password
 ) {
     @Override

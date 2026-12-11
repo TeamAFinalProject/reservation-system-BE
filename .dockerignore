@@ -9,6 +9,8 @@
 !src/
 !src/main/
 !src/main/**
+!src/test/
+!src/test/**
 **/.env
 **/.env.*
 **/application-secret*.yml
