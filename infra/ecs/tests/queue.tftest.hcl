@@ -80,7 +80,7 @@ run "registered" {
     }
   }
   assert {
-    condition     = length(aws_ecs_task_definition.queue) == 1 && length(aws_cloudwatch_log_group.queue) == 1 && aws_ecs_service.queue[0].desired_count == 0 && output.queue_ecs_service_name == "teama-queue-mvp"
+    condition     = length(aws_ecs_task_definition.queue) == 1 && length(aws_cloudwatch_log_group.queue) == 1 && aws_ecs_service.queue[0].desired_count == 0 && !contains(keys(aws_ecs_service.queue[0].tags), "DeploymentOwner") && aws_ecs_task_definition.queue[0].skip_destroy && output.queue_ecs_service_name == "teama-queue-mvp"
     error_message = "Unexpected Queue plan for registered."
   }
 }
@@ -166,9 +166,10 @@ run "live" {
           DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
         }
       }
-      desired_count           = 2
-      worker_handoff_approved = true
-      route_api               = true
+      desired_count                = 2
+      worker_handoff_approved      = true
+      enable_github_actions_deploy = true
+      route_api                    = true
     }
   }
   assert {
@@ -178,6 +179,7 @@ run "live" {
   assert {
     condition = (
       aws_ecs_service.queue[0].desired_count == 2 &&
+      aws_ecs_service.queue[0].tags["DeploymentOwner"] == "github-actions" &&
       aws_ecs_service.queue[0].task_definition == aws_ecs_task_definition.queue[0].arn &&
       one([for env in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].environment : env.value if env.name == "QUEUE_SCHEDULER_ENABLED"]) == "true" &&
       aws_lb_listener.http.default_action[0].target_group_arn == aws_lb_target_group.booking.arn
@@ -987,4 +989,128 @@ run "disabled_queue_secrets_do_not_require_endpoint" {
     condition     = length(aws_ecs_service.queue) == 0 && keys(aws_vpc_endpoint.interface) == ["ecr.api", "ecr.dkr", "logs"]
     error_message = "Queue secrets configured for a disabled service must not create a Secrets Manager endpoint."
   }
+}
+
+run "deploy_without_queue_routing" {
+  command = plan
+  variables {
+    manage_vpc_endpoints = true
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "false"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count                = 1
+      enable_github_actions_deploy = true
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "deploy_without_worker_handoff" {
+  command = plan
+  variables {
+    manage_vpc_endpoints = true
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+          QUEUE_SCHEDULER_ENABLED = "true"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+      desired_count                = 1
+      enable_github_actions_deploy = true
+      route_api                    = true
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "direct_worker_override_at_registration" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false", APP_QUEUE_SCHEDULER_ENABLED = "true" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "direct_worker_secret_alias_at_registration" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { QUEUE_SCHEDULER_ENABLED = "false" }
+        secret_value_from  = { "app.queue.scheduler.enabled" = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "worker_secret_at_registration" {
+  command = plan
+  variables {
+    queue = {
+      enable_load_balancing = true
+      create_service        = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/queue@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = {}
+        secret_value_from  = { QUEUE_SCHEDULER_ENABLED = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture" }
+      }
+    }
+  }
+  expect_failures = [var.queue]
+}
+
+run "deploy_without_queue_runtime" {
+  command = plan
+
+  variables {
+    queue = { enable_github_actions_deploy = true }
+  }
+
+  expect_failures = [var.queue]
 }

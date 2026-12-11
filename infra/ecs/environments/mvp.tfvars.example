@@ -38,10 +38,11 @@ db_secret_value_from = {}
 # verification. Approve the worker handoff before enabling the Queue scheduler.
 # The initial listener rule attaches the target group for health checks only.
 queue = {
-  enable_load_balancing = false
-  create_service        = false
-  desired_count         = 0
-  route_api             = false
+  enable_load_balancing        = false
+  create_service               = false
+  desired_count                = 0
+  route_api                    = false
+  enable_github_actions_deploy = false
 }
 
 # Add this runtime block inside queue only when preparing the service.

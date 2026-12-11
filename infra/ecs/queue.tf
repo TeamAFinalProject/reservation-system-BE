@@ -106,6 +106,7 @@ resource "aws_ecs_service" "queue" {
   launch_type                       = "FARGATE"
   platform_version                  = "1.4.0"
   desired_count                     = var.queue.desired_count
+  tags                              = var.queue.enable_github_actions_deploy ? { DeploymentOwner = "github-actions" } : {}
   health_check_grace_period_seconds = var.queue.health_check_grace_period_seconds
   availability_zone_rebalancing     = "ENABLED"
 
@@ -132,6 +133,7 @@ resource "aws_ecs_service" "queue" {
   depends_on = [aws_lb_listener_rule.queue, aws_vpc_endpoint.s3, aws_vpc_endpoint.interface]
 
   lifecycle {
+    ignore_changes  = [task_definition]
     prevent_destroy = true
 
     precondition {

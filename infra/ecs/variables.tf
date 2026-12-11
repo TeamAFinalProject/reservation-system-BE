@@ -192,6 +192,7 @@ variable "queue" {
     desired_count                     = optional(number, 0)
     route_api                         = optional(bool, false)
     worker_handoff_approved           = optional(bool, false)
+    enable_github_actions_deploy      = optional(bool, false)
     listener_priority                 = optional(number, 100)
     cpu                               = optional(number, 256)
     memory                            = optional(number, 512)
@@ -245,6 +246,26 @@ variable "queue" {
       for name in ["DB_URL", "DB_USERNAME", "DB_PASSWORD"] : contains(keys(var.queue.runtime.secret_value_from), name)
     ]), false)
     error_message = "Configure DB_URL, DB_USERNAME, and DB_PASSWORD in secret_value_from before starting Queue tasks."
+  }
+
+  validation {
+    condition = !var.queue.enable_github_actions_deploy || (
+      var.queue.create_service && var.queue.desired_count > 0 && var.queue.route_api &&
+      var.queue.worker_handoff_approved && try(var.queue.runtime.environment["QUEUE_SCHEDULER_ENABLED"] == "true", false)
+    )
+    error_message = "Enable Queue GitHub Actions deployment only after service startup, approved Worker handoff, and Queue API routing."
+  }
+
+  validation {
+    condition = alltrue(concat(
+      [for name in try(keys(var.queue.runtime.environment), []) :
+        name == "QUEUE_SCHEDULER_ENABLED" || !contains(["APPQUEUESCHEDULERENABLED", "QUEUESCHEDULERENABLED"], replace(upper(name), "/[._-]/", ""))
+      ],
+      [for name in try(keys(var.queue.runtime.secret_value_from), []) :
+        !contains(["APPQUEUESCHEDULERENABLED", "QUEUESCHEDULERENABLED"], replace(upper(name), "/[._-]/", ""))
+      ]
+    ))
+    error_message = "Set the Worker only through QUEUE_SCHEDULER_ENABLED in the Queue environment. Scheduler aliases and Secret selectors are prohibited."
   }
 
   validation {
