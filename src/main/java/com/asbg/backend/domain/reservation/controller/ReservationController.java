@@ -27,7 +27,7 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/reservations")
-@Profile("!smoke")
+@Profile("!smoke & !queue")
 public class ReservationController {
     private static final String ERROR_SCHEMA = "#/components/schemas/BaseResponse";
     private static final String ADMISSION_TOKEN_HEADER = "X-Admission-Token";

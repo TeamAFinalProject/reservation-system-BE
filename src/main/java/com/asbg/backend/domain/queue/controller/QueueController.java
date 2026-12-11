@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/queue")
-@Profile(SessionStoreConfig.ENABLED_PROFILE)
+@Profile(SessionStoreConfig.ENABLED_PROFILE + " & !booking")
 @RequiredArgsConstructor
 public class QueueController {
 
