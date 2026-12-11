@@ -138,8 +138,11 @@ function runFlow() {
     queueWait.add(Date.now() - startedAt);
 
     const slotId = pickSlot(token);
-    if (!slotId) {
-        soldOut.add(1);
+    if (slotId === null || slotId === SOLD_OUT) {
+        // 요청 실패는 expectStatus에서 이미 unexpected_response로 집계됨
+        if (slotId === SOLD_OUT) {
+            soldOut.add(1);
+        }
         flowSuccess.add(false);
         leaveQueue(browserId);
         return;
@@ -218,6 +221,9 @@ function waitForAdmission(browserId) {
     return null;
 }
 
+const SOLD_OUT = 'SOLD_OUT';
+
+// 반환값: slotId, 예약 가능한 시간대가 없으면 SOLD_OUT, 요청이 실패하면 null
 function pickSlot(token) {
     const headers = { 'X-Admission-Token': token };
 
@@ -227,7 +233,7 @@ function pickSlot(token) {
     }
     const dates = (datesRes.json('data.dates') || []).filter((d) => d.isAvailable);
     if (dates.length === 0) {
-        return null;
+        return SOLD_OUT;
     }
     const date = choose(dates).date;
 
@@ -239,7 +245,7 @@ function pickSlot(token) {
         return null;
     }
     const slots = (slotsRes.json('data.slots') || []).filter((s) => s.isAvailable);
-    return slots.length === 0 ? null : choose(slots).slotId;
+    return slots.length === 0 ? SOLD_OUT : choose(slots).slotId;
 }
 
 function confirmReservation(token, slotId) {

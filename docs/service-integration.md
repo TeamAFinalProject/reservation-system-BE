@@ -142,7 +142,7 @@ Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 �
 | Queue 태스크 여러 개가 동시에 입장 처리 | 정원을 넘지 않고, 한 회원에게 토큰이 하나만 발급됨 | `admit.lua`가 Valkey 안에서 원자적으로 실행. `QueueAdmissionIntegrationTest`의 동시 실행 테스트 |
 | 진입·상태 조회가 서로 다른 Queue 태스크로 감 | 문제 없음 | 상태가 모두 Valkey에 있고 태스크는 상태를 들고 있지 않음 |
 | Booking 태스크 여러 개가 같은 시간대에 동시 예약 | 정원을 넘지 않음 | 예약 확정 시 슬롯 행을 잠금. `ReservationPostgresConcurrencyTest` |
-| 태스크가 종료되거나 재시작됨 | 진행 중 요청 외에는 영향 없음 | 세션·대기열·토큰이 모두 Valkey에 있음 (6번 재시작 검증으로 확인 예정) |
+| 태스크가 종료되거나 재시작됨 | 꺼져 있는 동안 그 서비스로 가는 요청만 실패하고, 다시 켜지면 재로그인 없이 이어짐 | 세션·대기열·토큰이 모두 Valkey에 있음. 로컬 재시작 검증 (`loadtest/README.md`의 다중 Queue·재시작 검증) |
 
 ## 9. 서비스별 에러 코드
 
@@ -168,6 +168,7 @@ Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 �
 | 동시 입장 처리 정원·토큰 중복 | `QueueAdmissionIntegrationTest` | 완료 (CI, 단일 프로세스 내 동시 실행) |
 | 예약 확정·취소 후 대기열 정리 | `ReservationQueueCleanupIntegrationTest` | 완료 (CI) |
 | 대기열부터 예약 완료까지 (통합 실행) | k6 smoke, 부하 테스트 (`loadtest/`) | 완료 (로컬) |
-| 대기열부터 예약 완료까지 (분리 실행: Booking에서 받은 세션·CSRF·토큰이 Queue와 오가는지) | k6 smoke (`QUEUE_URL` 지정) | 예정 |
-| 다중 Queue 인스턴스에서 중복 입장 | Queue 프로세스 여러 개 + 부하 테스트 | 예정 |
-| 태스크 종료·재시작 | 부하 중 Queue 프로세스 종료 후 재시작 | 예정 |
+| 대기열부터 예약 완료까지 (분리 실행: Booking에서 받은 세션·CSRF·토큰이 Queue와 오가는지) | k6 smoke, 부하 테스트 (`QUEUE_URL` 지정) | 완료 (로컬) |
+| 다중 Queue 인스턴스에서 중복 입장 | Queue 프로세스 2개 + 부하 테스트, 입장 인원 감시 | 완료 (로컬) |
+| 태스크 종료·재시작 | 부하 중 Queue 1개, Booking을 각각 종료 후 재시작 | 완료 (로컬) |
+| 위 항목들을 AWS(ECS)에서 | 배포 후 같은 시나리오 | 예정 (#50 병합 후) |

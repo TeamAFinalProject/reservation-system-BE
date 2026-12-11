@@ -27,7 +27,7 @@
 INSERT INTO reservation_slot (start_at, end_at, capacity, is_available)
 SELECT d + h * interval '1 hour', d + (h + 1) * interval '1 hour', 10, true
 FROM generate_series(current_date + 1, current_date + 3, interval '1 day') d,
-     generate_series(10, 15) h;
+  generate_series(10, 15) h;
 ```
 
 ## 실행
@@ -139,6 +139,51 @@ k6 run --http-debug -e PROFILE=smoke -e ITERATIONS=2 loadtest/reservation-flow.j
 - `VUS`, `RAMP_UP`, `DURATION`, `POLL_INTERVAL`, `SLOT_PICK`
 - 대기열 설정(`QUEUE_ADMISSION_CAPACITY`, `QUEUE_ADMIT_INTERVAL` 등)과 태스크 CPU·메모리, 태스크 수
 - 슬롯 데이터(개수, 정원)와 실행 시간대
+
+### 로컬 측정 결과 (2026-12-11)
+
+같은 PC에서 서버 구성만 바꿔 측정했습니다. 두 서버가 같은 CPU를 나눠 쓰므로 처리 능력이 늘어나는지가 아니라 **분리로 인한 추가 지연이나 오류가 생기는지**를 확인하는 비교입니다.
+
+| 항목 | 분리 전 | 분리 후 | 비고 |
+| --- | --- | --- | --- |
+| 실행 환경 / 구성 | 로컬, 통합 서버 1개 (8080) | 로컬, Queue (8081) + Booking (8082) | Valkey·PostgreSQL 공용, 설정 기본값 |
+| VUS / 유지 시간 | 100 / 2분 (전체 3분 30초) | 100 / 2분 (전체 3분 30초) | `RAMP_UP` 1m, `RAMP_DOWN` 30s |
+| 전체 요청 p95 | 54.52ms | 55.49ms | |
+| `auth_login` p95 | 191.17ms | 248.22ms | 표본 100건이라 편차가 큼 |
+| `queue_enter` p95 | 48.52ms | 51.08ms | |
+| `queue_status` p95 | 40.41ms | 42.79ms | |
+| `slot_dates` p95 | 49.63ms | 53.11ms | |
+| `slot_list` p95 | 48.64ms | 50.48ms | |
+| `reservation_confirm` p95 | 72.12ms | 72.61ms | |
+| `reservation_cancel` p95 | 38.95ms | 36.85ms | |
+| `queue_wait_ms` p95 | 2.10s | 2.11s | |
+| `flow_duration_ms` p95 | 2.21s | 2.22s | |
+| `flow_success` | 100% (7,286건) | 100% (7,185건) | |
+| `http_req_failed` | 0% | 0% | |
+| 초당 요청 수 (`http_reqs`) | 245.0/s | 242.7/s | |
+
+**결론**: 분리 후에도 실패가 없고, API별 p95 차이는 대부분 0~4ms 안쪽입니다. 세션과 입장 토큰을 Valkey로 공유하는 구조가 눈에 띄는 지연을 만들지 않습니다.
+초당 입장 처리량(최대 50명)보다 초당 흐름 수(약 34건)가 적어 대기 줄은 거의 생기지 않았습니다. 대기 시간 약 1~2초는 입장 스케줄러 실행 간격(1초)에서 옵니다.
+
+### 다중 Queue·재시작 검증 (로컬, 2026-12-11)
+
+같은 PC에서 Queue 2개(8081, 8083)와 Booking 1개(8082)를 띄우고 부하를 걸었습니다.
+두 Queue 모두 입장 스케줄러를 실행하고, 정원 초과를 쉽게 확인하려고 `QUEUE_ADMISSION_CAPACITY=10`으로 낮췄습니다.
+부하는 모두 `VUS=100`, `DURATION=2m`(전체 3분 30초)이고, 테스트 내내 아래 명령으로 입장 인원(`admitted` 크기)을 0.2~0.5초마다 기록했습니다.
+
+```powershell
+docker compose exec -T valkey valkey-cli ZCARD "asbg:queue:{q}:admitted"
+```
+
+| 시나리오 | 한 일 | 결과 |
+| --- | --- | --- |
+| 다중 Queue | Queue 2개가 동시에 입장 처리 | 두 Queue 로그에 모두 입장 처리가 찍힘. 입장 인원 최대 **10** (정원 초과 없음). 요청 실패 0%, 흐름 1,995건 모두 성공 |
+| Queue 재시작 | 시작 약 75초 뒤 Queue 2(8083)를 끄고 30초 뒤 다시 켬 | 꺼져 있는 동안 8081 혼자 입장 처리를 이어감. 8083은 켜진 지 1초 만에 다시 입장 처리 시작. 입장 인원 최대 10, 요청 실패 0%, 흐름 1,956건 모두 성공 |
+| Booking 재시작 | 시작 약 76초 뒤 Booking(8082)을 끄고 바로 다시 켬 (꺼져 있던 시간 약 14초) | 꺼져 있던 동안의 `slot_dates` 170건만 연결 거부로 실패. 다시 켜진 뒤 `slot_list`·`reservation_confirm`·`reservation_cancel`은 1,908건 모두 성공. `auth_login`은 처음 100건뿐이라 **재로그인 없이** 세션이 유지됨. `QUEUE_409_2`로 멈춘 사용자 없음 |
+
+Booking 재시작 테스트는 `flow_success`가 91.8%라 임계값(95%)을 넘었다는 `ERRO`가 나오지만, 일부러 서버를 끈 시간만큼 실패한 것이라 정상입니다.
+
+### AWS 측정용 표
 
 | 항목 | 분리 전 | 분리 후 | 비고 |
 | --- | --- | --- | --- |
