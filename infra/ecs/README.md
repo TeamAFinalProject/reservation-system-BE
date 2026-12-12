@@ -115,7 +115,7 @@ MVP에는 **VPC Endpoint**를 기본값으로 선택했습니다. 현재 요구�
 2. 기존 ALB SG는 승인된 소스에서 TCP 80 인바운드, Task SG로 TCP 8080 아웃바운드를 허용해야 합니다. Task SG는 ALB SG에서 8080 인바운드, Endpoint SG 및 S3 관리형 Prefix List로 TCP 443 아웃바운드를 허용해야 합니다. Endpoint SG는 Task SG에서 TCP 443 인바운드를 허용해야 합니다. DB 연결에는 Task SG에서 DB SG로의 아웃바운드와 DB SG에서 Task SG로부터의 인바운드가 필요합니다. NACL 및 VPC 사설 DNS도 확인합니다.
 3. PostgreSQL 및 스키마를 준비하고 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`에 대응하는 Secrets Manager ARN 또는 JSON 키 선택자를 `db_secret_value_from`에 지정합니다. 실행 역할의 ECR pull, CloudWatch Logs 기록, `secretsmanager:GetSecretValue` 및 고객 관리형 KMS 키 사용 시 `kms:Decrypt` 권한을 확인합니다. 역할 신뢰 정책에는 ECS Task 서비스가 필요합니다. Secret 원문은 Terraform 입력 및 State에 넣지 않습니다.
    DB를 준비하기 전에는 `desired_count = 0`과 빈 `db_secret_value_from`으로 계획할 수 있습니다. 이 경우 Booking Task Definition에 DB Secret을 주입하지 않습니다. Queue에도 Secret 참조가 없으면 Secrets Manager Endpoint를 생성하지 않습니다. Spring Boot의 `prod` 프로필은 DB 설정과 준비된 스키마를 사용합니다.
-4. 이미지, DB, SG, 네트워크 준비 후에만 `desired_count`를 1 이상으로 설정합니다. ALB는 IP 타깃과 `/actuator/health`의 HTTP 200을 사용합니다. 롤링 배포는 최소 정상 100%, 최대 200%와 실패 롤백을 사용합니다. 시작 유예 기본값은 120초이며 기존 운영 스택에는 확인된 값을 `booking_health_check_grace_period_seconds`로 지정합니다. 롤백에는 이전에 완료된 배포가 필요합니다. AZ 장애 대응이 필요하면 Task 2개와 여유 IP·용량을 확보합니다.
+4. 이미지, DB, SG, 네트워크 준비 후에만 `desired_count`를 1 이상으로 설정합니다. 최종 구성은 Booking과 Queue 각각 2개 Task이며 두 Private App Subnet A/C에 배치하고 ECS Availability Zone Rebalancing을 활성화합니다. 이는 AZ 장애 중의 임시 편중을 즉시 제거하거나 무중단을 보장하지 않습니다. ALB는 IP 타깃과 `/actuator/health`의 HTTP 200을 사용합니다. 롤링 배포는 최소 정상 100%, 최대 200%와 실패 롤백을 사용합니다. 시작 유예 기본값은 120초이며 기존 운영 스택에는 확인된 값을 `booking_health_check_grace_period_seconds`로 지정합니다. 롤백에는 이전에 완료된 배포가 필요합니다.
 5. CloudFront를 연결할 때 활성 상태인 Internal ALB의 `internal_alb_arn`을 VPC Origin에 사용합니다. 지원 리전, VPC에 붙은 IGW, 사설 서브넷의 여유 IPv4, 리스너 프로토콜을 확인합니다. 현재 리스너는 HTTP 80이며, HTTPS가 필요하면 인증서와 리스너를 별도로 준비합니다. CloudFront 설정 시 ALB SG에 관리형 Prefix List를 허용하고, 서비스 관리형 SG가 생성되면 해당 SG로 제한하는 절차를 검토합니다.
 6. 승인된 별도 적용 작업에서는 계획의 삭제·교체와 대상 계정을 리뷰합니다. ALB 삭제 방지를 기본 활성화했습니다. 롤링 배포 중에 필요할 수 있는 Task Definition 교체와 로그·Endpoint 삭제는 별도로 검토합니다. NAT, CloudFront, RDS, Valkey는 별도 구성 대상입니다.
 
@@ -123,7 +123,7 @@ MVP에는 **VPC Endpoint**를 기본값으로 선택했습니다. 현재 요구�
 
 ## GitHub Actions 배포 소유권
 
-Booking 운영 입력은 승인된 별도 tfvars에서 관리합니다. 통합 실행은 `prod`, Queue 라우팅 전환 후 Booking 전용 실행은 `prod,booking`을 사용합니다. Booking 전용 프로필은 스케줄러를 비활성화합니다. 운영 Desired Count가 양수이면 Valkey와 DB Secret 참조가 모두 필요합니다. `booking_task_role_arn`은 애플리케이션의 Valkey IAM 인증 역할이며, `execution_role_name`은 이미지 다운로드·로그·DB Secret 주입용입니다. `booking_valkey`에서 호스트와 IAM 인증 여부를 지정합니다. 기존 smoke 입력에서는 두 항목을 생략할 수 있습니다.
+Booking 운영 입력은 승인된 별도 tfvars에서 관리합니다. 통합 실행은 `prod`, Queue 라우팅 전환 후 Booking 전용 실행은 `prod,booking`을 사용합니다. `booking_swagger_enabled`는 기본 `false`이며, `booking_cors_allowed_origins`에는 확인된 정확한 HTTPS Origin만 지정합니다. Origin 목록은 Queue Task에도 같은 값으로 전달되므로 `queue.runtime.environment`에 중복 입력하지 않습니다. Origin이 확인되기 전에는 빈 목록을 유지합니다. `booking_queue_scheduler_enabled`는 통합 프로필에서 Worker를 명시적으로 제어하고 기본은 기존 동작을 유지하도록 `true`입니다. Booking 전용 프로필에서는 반드시 `false`여야 합니다. Queue Worker 인계 승인 시 통합 Booking Worker도 먼저 `false`로 내려야 합니다. 운영 Desired Count가 양수이면 Valkey와 DB Secret 참조가 모두 필요합니다. `booking_task_role_arn`은 애플리케이션의 Valkey IAM 인증 역할이며, `execution_role_name`은 이미지 다운로드·로그·DB Secret 주입용입니다. `booking_valkey`에서 호스트와 IAM 인증 여부를 지정합니다. 기존 smoke 입력에서는 두 항목을 생략할 수 있습니다.
 
 Terraform은 ECS 서비스 생성과 최초 Task Definition을 담당합니다. 서비스 생성 후 GitHub Actions가 활성 리비전을 관리합니다. Terraform은 서비스의 `task_definition` 필드 변경을 무시하며, Terraform의 부트스트랩 리비전은 교체 또는 삭제 시에도 보존합니다. 스택 종료 시 참조가 끝난 리비전의 등록 해제는 별도 검토합니다.
 
@@ -132,7 +132,7 @@ Terraform은 ECS 서비스 생성과 최초 Task Definition을 담당합니다. 
 
 ### 기존 Task Definition에 리비전 보존 설정 적용
 
-기존 리비전이 Terraform State에 있다면 먼저 현재 이미지, CPU, 메모리, 역할, 시크릿 입력을 유지한 상태에서 Plan을 확인합니다. Task Definition의 `skip_destroy = true`가 인플레이스 변경이고 리비전 교체·삭제가 없을 때에만 승인된 최초 Apply를 실행합니다. 기존 리비전을 교체할 때 Provider는 이전 State의 값을 사용하므로 교체를 같은 Apply에 포함하면 기존 리비전이 등록 해제될 수 있습니다.
+기존 리비전이 Terraform State에 있다면 현재 이미지, CPU, 메모리, 역할, 시크릿 입력과 State의 `skip_destroy` 값을 먼저 확인합니다. State에 `skip_destroy = true`가 기록돼 있으면 Task Definition 교체 후 이전 리비전의 등록 해제를 건너뜁니다. 이전 리비전은 AWS에 남지만 Terraform State에서는 새 기준 리비전으로 대체되므로, 이전 리비전을 복구 대상으로 관리하는 절차는 별도로 유지합니다. 기존 State의 값이 `false`이거나 없는 경우에는 교체가 기존 리비전을 등록 해제할 수 있으므로 같은 Apply로 교체하지 말고 별도 복구·보존 계획을 검토합니다. Apply 전 Plan에서 기존 Task Definition의 교체 여부와 Service가 가리키는 활성 리비전이 유지되는지 확인합니다.
 
 최초 Apply 후 동일한 리비전과 `skip_destroy = true`가 State에 기록됐는지 확인합니다. 이후 CD를 중지한 상태에서 ECS 서비스가 가리키는 활성 Task Definition의 `booking` 이미지 digest를 확인합니다. 현재 이미지를 유지하려면 그 digest를 `booking_image_digest`에 설정한 뒤 CPU 등 교체가 필요한 변경을 별도 Plan으로 검토합니다. Plan의 이미지가 활성 이미지와 일치하는지 확인한 뒤 승인된 Apply와 서비스 반영을 진행합니다. 스택을 처음 생성하는 경우에는 최초 리비전에 보존 설정이 함께 기록됩니다.
 
@@ -155,12 +155,16 @@ queue = {
 
 Terraform은 두 서비스의 인프라와 기준 Task Definition을 관리합니다. 두 ECS Service의 `ignore_changes = [task_definition]` 때문에 기준 리비전 등록만으로 활성 리비전이 바뀌지 않습니다. GitHub Actions는 활성 정의의 이미지를 배포하고, 환경변수·Worker·Role 변경은 승인된 운영 전환에서 리비전을 명시적으로 반영합니다.
 
-1. Booking은 통합 `prod`로 Queue API를 유지합니다. Queue Desired Count를 올리기 전에 서비스의 활성 리비전이 승인된 Worker 비활성 기준 정의인지 확인합니다. 다르면 승인된 ECS Service 업데이트로 리비전을 먼저 반영합니다. 기동 후 ECS 안정화, ALB Target Health, DB·Valkey 연결을 확인합니다.
-2. Booking과 Queue 양쪽 CD를 중단하고 대기 중이거나 실행 중인 배포를 정리합니다. Booking은 통합 `prod`를 유지하고 `QUEUE_SCHEDULER_ENABLED=false`인 리비전을 명시적으로 반영합니다. 이전에 Worker를 실행하던 Booking Task가 모두 종료됐는지 확인합니다.
-3. `worker_handoff_approved=true`와 Queue의 `QUEUE_SCHEDULER_ENABLED=true`로 새 기준 정의를 등록합니다. 승인된 ECS Service 업데이트로 Queue에 해당 리비전을 반영하고 Worker 동작과 Target Health를 확인합니다. 여러 Queue Task가 스케줄러를 실행할 경우 기존 Valkey Lua가 입장 갱신을 원자적으로 처리합니다.
-4. `route_api=true`로 `/api/queue`와 `/api/queue/*`를 Queue로 전환합니다. 실제 라우팅을 확인한 후 Booking에 `prod,booking` 리비전을 명시적으로 반영합니다. 인증·회원 API는 Booking에 남습니다. 세션, CSRF 및 입장 토큰의 연속성을 확인합니다.
-5. Queue 서비스가 정상이고 IAM 배포 권한이 승인된 경우에만 `queue.enable_github_actions_deploy=true`로 소유권 태그를 설정합니다. 활성 리비전과 두 서비스의 안정 상태를 확인하고 [자동 배포 설정](../../docs/ecs-cd.md)에 따라 CD를 활성화합니다.
+최종 배포의 Worker 인계는 짧은 전환 단계로 수행하며, 별도의 1-Task 운영 구성을 만들지 않습니다. Booking과 Queue는 전환 중에도 각각 Desired Count 2를 유지합니다. 두 ECS Service 모두 `ignore_changes = [task_definition]`이므로 Terraform이 등록한 새 기준 리비전을 서비스에 명시적으로 반영해야 합니다.
+
+1. 최종 배포 작업을 시작할 때 Booking은 통합 `prod`, Queue는 `prod,queue`로 준비합니다. 임시 입력은 두 서비스 Desired Count 2, Booking과 Queue의 `QUEUE_SCHEDULER_ENABLED=false`, `route_api=false`, Queue CD 비활성으로 둡니다. Queue Target Health, DB·Valkey 연결을 확인합니다.
+2. Booking과 Queue 양쪽 CD를 중단하고 대기 중이거나 실행 중인 배포를 정리합니다. Booking은 `booking_queue_scheduler_enabled=false`인 기준 리비전을 등록한 뒤 승인된 ECS Service 업데이트로 활성화합니다. 이전 Worker Task가 모두 종료됐는지 확인합니다.
+3. Queue에서 `worker_handoff_approved=true`, `QUEUE_SCHEDULER_ENABLED=true`로 기준 리비전을 등록합니다. Queue Service를 해당 리비전으로 명시적으로 업데이트하고 Worker 동작과 Target Health를 확인합니다. 이 단계까지 `route_api=false`로 두어 외부 Queue 경로는 Booking이 계속 처리하게 합니다. 여러 Queue Task가 스케줄러를 실행할 경우 기존 Valkey Lua가 입장 갱신을 원자적으로 처리합니다.
+4. Queue Worker가 정상인 것을 확인한 후 `route_api=true`로 `/api/queue`와 `/api/queue/*`를 Queue로 전환합니다. 이어 Booking에 `prod,booking` 기준 리비전을 등록하고 Service에 명시적으로 반영합니다. 인증·회원 API는 Booking에 남습니다. 세션, CSRF 및 입장 토큰의 연속성을 확인합니다.
+5. Queue 서비스가 정상이고 IAM 배포 권한이 승인된 경우에만 `queue.enable_github_actions_deploy=true`로 소유권 태그를 설정합니다. 활성 리비전과 두 서비스의 안정 상태를 확인하고 [자동 배포 설정](../../docs/ecs-cd.md)에 따라 Queue CD를 활성화합니다.
 
 롤백 전 양쪽 CD를 중단하고 실행 중인 Job 및 ECS 배포가 끝났는지 확인합니다. Booking을 Worker가 꺼진 통합 `prod` 리비전으로 명시적으로 복귀시키고, Queue API와 Booking Target Health 확인 후 ALB 라우팅을 복구합니다. Queue Worker를 명시적 리비전 전환 또는 승인된 스케일 다운으로 중단하고 이전 Task의 종료를 확인한 뒤 Booking Worker를 다시 활성화합니다. 마지막에 ECS 안정화와 실제 요청을 확인합니다.
 
 Terraform의 인계 승인값은 실제 Worker 종료, ECS·ALB Health 또는 무중단 전환을 증명하지 않습니다. Mock 테스트는 설정을 검증합니다. 운영 배포와 부하 측정 일정은 별도로 조율합니다.
+
+최종 구성에서는 두 서비스의 `desired_count`를 각각 2로 설정합니다. Booking과 Queue는 동일한 A/C Private App Subnet 및 Task Security Group을 사용하고, 두 서비스 모두 Availability Zone Rebalancing을 활성화합니다. ALB의 기본 경로는 Booking Target Group을 유지하며 `route_api=true`일 때만 `/api/queue`와 `/api/queue/*`를 Queue로 보냅니다. 동일 애플리케이션 이미지는 양쪽 Task Definition에서 같은 승인 digest로 고정합니다. Booking과 Queue 환경변수의 배포는 활성 Task Definition을 명시적으로 전환한 뒤 Health와 Target Health를 확인해야 하며, Terraform의 `ignore_changes`는 Task Definition을 Service에 자동 반영하지 않습니다.

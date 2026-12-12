@@ -117,7 +117,7 @@ run "running" {
   assert {
     condition = (
       tomap({ for env in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].environment : env.name => env.value }) ==
-      var.queue.runtime.environment &&
+      tomap(merge(var.queue.runtime.environment, { CORS_ALLOWED_ORIGINS = "" })) &&
       tomap({ for secret in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].secrets : secret.name => secret.valueFrom }) ==
       var.queue.runtime.secret_value_from &&
       aws_ecs_task_definition.queue[0].task_role_arn == var.queue.runtime.task_role_arn &&
@@ -147,6 +147,7 @@ run "live" {
   }
 
   variables {
+    booking_queue_scheduler_enabled = false
     queue = {
       enable_load_balancing = true
       create_service        = true
@@ -179,12 +180,17 @@ run "live" {
   assert {
     condition = (
       aws_ecs_service.queue[0].desired_count == 2 &&
+      aws_ecs_service.queue[0].availability_zone_rebalancing == "ENABLED" &&
       aws_ecs_service.queue[0].tags["DeploymentOwner"] == "github-actions" &&
       aws_ecs_service.queue[0].task_definition == aws_ecs_task_definition.queue[0].arn &&
       one([for env in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].environment : env.value if env.name == "QUEUE_SCHEDULER_ENABLED"]) == "true" &&
       aws_lb_listener.http.default_action[0].target_group_arn == aws_lb_target_group.booking.arn
     )
     error_message = "Both Queue tasks use one worker-enabled task definition, and the listener default still targets Booking."
+  }
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].portMappings[0].name == "queue-8080-tcp"
+    error_message = "Queue port mapping name must match the ECS registration contract."
   }
   assert {
     condition     = length(aws_vpc_endpoint.interface) == 0 && length(aws_vpc_endpoint.s3) == 0 && length(aws_security_group.endpoint) == 0
@@ -349,6 +355,7 @@ run "cross_account_role" {
 run "restore_booking_routing" {
   command = plan
   variables {
+    booking_queue_scheduler_enabled = false
     queue = {
       enable_load_balancing = true
       create_service        = true
@@ -875,9 +882,12 @@ run "both_services_after_cutover" {
   }
 
   variables {
-    spring_profile        = "prod,booking"
-    desired_count         = 1
-    booking_task_role_arn = "arn:aws:iam::111122223333:role/booking-application"
+    spring_profile                  = "prod,booking"
+    desired_count                   = 2
+    booking_queue_scheduler_enabled = false
+    booking_swagger_enabled         = true
+    booking_cors_allowed_origins    = ["https://frontend.example.test"]
+    booking_task_role_arn           = "arn:aws:iam::111122223333:role/booking-application"
     booking_valkey = {
       host             = "valkey.example.test"
       iam_auth_enabled = true
@@ -921,6 +931,7 @@ run "both_services_after_cutover" {
   assert {
     condition = (
       aws_ecs_service.queue[0].desired_count == 2 &&
+      aws_ecs_service.queue[0].availability_zone_rebalancing == "ENABLED" &&
       aws_ecs_service.queue[0].task_definition == aws_ecs_task_definition.queue[0].arn &&
       one([for env in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].environment : env.value if env.name == "QUEUE_SCHEDULER_ENABLED"]) == "true" &&
       aws_lb_listener.http.default_action[0].target_group_arn == aws_lb_target_group.booking.arn
@@ -929,10 +940,14 @@ run "both_services_after_cutover" {
   }
   assert {
     condition = (
-      aws_ecs_service.booking.desired_count == 1 &&
+      aws_ecs_service.booking.desired_count == 2 &&
+      aws_ecs_service.booking.availability_zone_rebalancing == "ENABLED" &&
       aws_ecs_service.booking.tags["DeploymentOwner"] == "github-actions" &&
       aws_ecs_task_definition.booking.skip_destroy &&
       one([for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.value if env.name == "SPRING_PROFILES_ACTIVE"]) == "prod,booking" &&
+      one([for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.value if env.name == "SWAGGER_ENABLED"]) == "true" &&
+      one([for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.value if env.name == "CORS_ALLOWED_ORIGINS"]) == "https://frontend.example.test" &&
+      one([for env in jsondecode(aws_ecs_task_definition.queue[0].container_definitions)[0].environment : env.value if env.name == "CORS_ALLOWED_ORIGINS"]) == "https://frontend.example.test" &&
       keys(aws_vpc_endpoint.interface) == ["ecr.api", "ecr.dkr", "logs"] &&
       length(aws_vpc_endpoint.s3) == 1 && length(aws_security_group.endpoint) == 1
     )
@@ -1110,6 +1125,55 @@ run "deploy_without_queue_runtime" {
 
   variables {
     queue = { enable_github_actions_deploy = true }
+  }
+
+  expect_failures = [var.queue]
+}
+
+run "queue_worker_requires_booking_worker_stopped" {
+  command = plan
+
+  variables {
+    queue = {
+      enable_load_balancing   = true
+      create_service          = true
+      desired_count           = 2
+      route_api               = true
+      worker_handoff_approved = true
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/booking@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment = {
+          SPRING_PROFILES_ACTIVE  = "prod,queue"
+          QUEUE_SCHEDULER_ENABLED = "true"
+          VALKEY_HOST             = "valkey.example.test"
+          VALKEY_IAM_AUTH_ENABLED = "true"
+        }
+        secret_value_from = {
+          DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+          DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+          DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.queue]
+}
+
+run "queue_cors_uses_shared_booking_allowlist" {
+  command = plan
+
+  variables {
+    queue = {
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/booking@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = { CORS_ALLOWED_ORIGINS = "https://other.example.test" }
+      }
+    }
   }
 
   expect_failures = [var.queue]

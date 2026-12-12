@@ -108,6 +108,42 @@ variable "booking_valkey" {
   }
 }
 
+variable "booking_swagger_enabled" {
+  type        = bool
+  default     = false
+  description = "Expose the production OpenAPI UI and document from the Booking task when explicitly enabled."
+}
+
+variable "booking_cors_allowed_origins" {
+  type        = set(string)
+  default     = []
+  nullable    = false
+  description = "Exact HTTPS browser origins shared by Booking and Queue. Keep empty until the frontend origin is confirmed."
+
+  validation {
+    condition = alltrue([
+      for origin in var.booking_cors_allowed_origins : can(regex("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$", origin))
+    ])
+    error_message = "Use exact HTTPS origins without paths, wildcards, queries, or fragments."
+  }
+
+  validation {
+    condition     = var.spring_profile != "smoke" || length(var.booking_cors_allowed_origins) == 0
+    error_message = "Smoke tasks must not receive production CORS origins."
+  }
+}
+
+variable "booking_queue_scheduler_enabled" {
+  type        = bool
+  default     = true
+  description = "Explicit Booking worker setting for integrated prod; set false before handing the worker to Queue."
+
+  validation {
+    condition     = var.spring_profile != "prod,booking" || !var.booking_queue_scheduler_enabled
+    error_message = "Booking role tasks must keep QUEUE_SCHEDULER_ENABLED=false."
+  }
+}
+
 variable "booking_repository_name" {
   type = string
 }
@@ -254,6 +290,16 @@ variable "queue" {
       var.queue.worker_handoff_approved && try(var.queue.runtime.environment["QUEUE_SCHEDULER_ENABLED"] == "true", false)
     )
     error_message = "Enable Queue GitHub Actions deployment only after service startup, approved Worker handoff, and Queue API routing."
+  }
+
+  validation {
+    condition     = !var.queue.worker_handoff_approved || var.spring_profile != "prod" || !var.booking_queue_scheduler_enabled
+    error_message = "Disable the integrated Booking worker before approving the Queue worker handoff."
+  }
+
+  validation {
+    condition     = var.queue.runtime == null ? true : !contains(keys(var.queue.runtime.environment), "CORS_ALLOWED_ORIGINS")
+    error_message = "Set the shared CORS allowlist with booking_cors_allowed_origins; do not duplicate it in Queue runtime.environment."
   }
 
   validation {
