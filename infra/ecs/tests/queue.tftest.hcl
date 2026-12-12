@@ -1178,3 +1178,21 @@ run "queue_cors_uses_shared_booking_allowlist" {
 
   expect_failures = [var.queue]
 }
+
+run "queue_cors_secret_selector_is_rejected" {
+  command = plan
+
+  variables {
+    queue = {
+      runtime = {
+        image_uri          = "111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/teama/booking@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        execution_role_arn = "arn:aws:iam::111122223333:role/execution"
+        task_role_arn      = "arn:aws:iam::111122223333:role/task"
+        environment        = {}
+        secret_value_from  = { CORS_ALLOWED_ORIGINS = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture" }
+      }
+    }
+  }
+
+  expect_failures = [var.queue]
+}

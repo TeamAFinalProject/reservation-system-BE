@@ -157,13 +157,14 @@ Terraform은 두 서비스의 인프라와 기준 Task Definition을 관리합�
 
 최종 배포의 Worker 인계는 짧은 전환 단계로 수행하며, 별도의 1-Task 운영 구성을 만들지 않습니다. Booking과 Queue는 전환 중에도 각각 Desired Count 2를 유지합니다. 두 ECS Service 모두 `ignore_changes = [task_definition]`이므로 Terraform이 등록한 새 기준 리비전을 서비스에 명시적으로 반영해야 합니다.
 
-1. 최종 배포 작업을 시작할 때 Booking은 통합 `prod`, Queue는 `prod,queue`로 준비합니다. 임시 입력은 두 서비스 Desired Count 2, Booking과 Queue의 `QUEUE_SCHEDULER_ENABLED=false`, `route_api=false`, Queue CD 비활성으로 둡니다. Queue Target Health, DB·Valkey 연결을 확인합니다.
-2. Booking과 Queue 양쪽 CD를 중단하고 대기 중이거나 실행 중인 배포를 정리합니다. Booking은 `booking_queue_scheduler_enabled=false`인 기준 리비전을 등록한 뒤 승인된 ECS Service 업데이트로 활성화합니다. 이전 Worker Task가 모두 종료됐는지 확인합니다.
-3. Queue에서 `worker_handoff_approved=true`, `QUEUE_SCHEDULER_ENABLED=true`로 기준 리비전을 등록합니다. Queue Service를 해당 리비전으로 명시적으로 업데이트하고 Worker 동작과 Target Health를 확인합니다. 이 단계까지 `route_api=false`로 두어 외부 Queue 경로는 Booking이 계속 처리하게 합니다. 여러 Queue Task가 스케줄러를 실행할 경우 기존 Valkey Lua가 입장 갱신을 원자적으로 처리합니다.
-4. Queue Worker가 정상인 것을 확인한 후 `route_api=true`로 `/api/queue`와 `/api/queue/*`를 Queue로 전환합니다. 이어 Booking에 `prod,booking` 기준 리비전을 등록하고 Service에 명시적으로 반영합니다. 인증·회원 API는 Booking에 남습니다. 세션, CSRF 및 입장 토큰의 연속성을 확인합니다.
-5. Queue 서비스가 정상이고 IAM 배포 권한이 승인된 경우에만 `queue.enable_github_actions_deploy=true`로 소유권 태그를 설정합니다. 활성 리비전과 두 서비스의 안정 상태를 확인하고 [자동 배포 설정](../../docs/ecs-cd.md)에 따라 Queue CD를 활성화합니다.
+1. 최종 배포 작업의 운영 변경 전에 Booking과 Queue CD를 모두 중단하고 대기 중이거나 실행 중인 Job이 끝났는지 확인합니다. 기존 통합 `prod` Booking Worker는 계속 실행합니다.
+2. 두 서비스 Desired Count를 각각 2로 둡니다. Queue는 `prod,queue`, `QUEUE_SCHEDULER_ENABLED=false`, `route_api=false`, Queue CD 비활성으로 실행합니다. A/C 양쪽 Queue Task 2개의 ECS 안정 상태, Target Health, DB·Valkey 연결을 확인합니다. 이때까지 Queue API는 Booking이 계속 처리합니다.
+3. Queue Task 2개가 정상임을 확인한 뒤 Booking을 통합 `prod`로 유지하면서 `booking_queue_scheduler_enabled=false`인 리비전을 등록하고 ECS Service에 명시적으로 적용합니다. 이전 Booking Worker Task가 모두 종료됐는지 확인합니다.
+4. Queue에서 `worker_handoff_approved=true`, `QUEUE_SCHEDULER_ENABLED=true`인 기준 리비전을 등록하고 ECS Service에 명시적으로 적용합니다. `route_api=false`를 유지하면서 Queue Worker와 Target Health를 검증합니다. 여러 Queue Task가 스케줄러를 실행할 경우 기존 Valkey Lua가 입장 갱신을 원자적으로 처리합니다.
+5. Queue Worker가 정상인 것을 확인한 후 `route_api=true`로 `/api/queue`와 `/api/queue/*`를 Queue로 전환합니다. 이어 Booking을 `prod,booking` 리비전으로 명시적으로 전환합니다. 인증·회원 API는 Booking에 남습니다. 세션, CSRF 및 입장 토큰의 연속성을 확인합니다.
+6. 두 서비스가 안정된 뒤 승인된 `DeploymentOwner` 입력과 Queue OIDC 권한을 확인합니다. 그 후에만 [자동 배포 설정](../../docs/ecs-cd.md)에 따라 CD를 재개합니다.
 
-롤백 전 양쪽 CD를 중단하고 실행 중인 Job 및 ECS 배포가 끝났는지 확인합니다. Booking을 Worker가 꺼진 통합 `prod` 리비전으로 명시적으로 복귀시키고, Queue API와 Booking Target Health 확인 후 ALB 라우팅을 복구합니다. Queue Worker를 명시적 리비전 전환 또는 승인된 스케일 다운으로 중단하고 이전 Task의 종료를 확인한 뒤 Booking Worker를 다시 활성화합니다. 마지막에 ECS 안정화와 실제 요청을 확인합니다.
+롤백 시에도 두 CD를 먼저 중지하고 실행 중인 Job을 정리합니다. Booking이 `prod,booking`이면 Queue 경로를 바꾸기 전에 통합 `prod`·Worker 비활성 리비전을 Booking Service에 명시적으로 적용해 Queue API를 받을 수 있게 합니다. 그 후 `route_api=false`로 Queue 라우팅을 끄고 Queue CD를 비활성화합니다. Queue의 `QUEUE_SCHEDULER_ENABLED=false` 리비전을 명시적으로 적용하고 이전 Queue Worker Task가 모두 종료됐는지 확인합니다. Queue Worker가 꺼진 뒤 `worker_handoff_approved=false`를 설정합니다. 마지막으로 Booking의 `QUEUE_SCHEDULER_ENABLED=true` 리비전을 적용하고 ECS 안정화와 실제 요청을 확인합니다. 롤백 중에도 각 Service는 Desired Count 2를 유지하며 별도의 1-Task 구성을 만들지 않습니다.
 
 Terraform의 인계 승인값은 실제 Worker 종료, ECS·ALB Health 또는 무중단 전환을 증명하지 않습니다. Mock 테스트는 설정을 검증합니다. 운영 배포와 부하 측정 일정은 별도로 조율합니다.
 

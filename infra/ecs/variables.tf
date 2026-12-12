@@ -298,8 +298,11 @@ variable "queue" {
   }
 
   validation {
-    condition     = var.queue.runtime == null ? true : !contains(keys(var.queue.runtime.environment), "CORS_ALLOWED_ORIGINS")
-    error_message = "Set the shared CORS allowlist with booking_cors_allowed_origins; do not duplicate it in Queue runtime.environment."
+    condition = var.queue.runtime == null ? true : (
+      !contains(keys(var.queue.runtime.environment), "CORS_ALLOWED_ORIGINS") &&
+      !contains(keys(var.queue.runtime.secret_value_from), "CORS_ALLOWED_ORIGINS")
+    )
+    error_message = "Set the shared CORS allowlist with booking_cors_allowed_origins; do not duplicate it in Queue runtime.environment or runtime.secret_value_from."
   }
 
   validation {
