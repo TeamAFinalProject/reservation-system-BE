@@ -1,5 +1,6 @@
 package com.asbg.backend.global.security;
 
+import com.asbg.backend.global.config.FrontendOpenApiResource;
 import jakarta.servlet.DispatcherType;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
@@ -63,6 +64,13 @@ public class SecurityConfig {
                     if (environment.acceptsProfiles(Profiles.of("(smoke | local) & !prod"))) {
                         String[] swaggerPaths = {"/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml",
                                 "/swagger-ui.html", "/swagger-ui/**"};
+                        requests.requestMatchers(HttpMethod.GET, swaggerPaths).permitAll();
+                        requests.requestMatchers(HttpMethod.HEAD, swaggerPaths).permitAll();
+                    }
+                    if (environment.acceptsProfiles(Profiles.of("prod & !queue"))
+                            && environment.getProperty("springdoc.swagger-ui.enabled", Boolean.class, false)) {
+                        String[] swaggerPaths = {"/v3/api-docs/swagger-config", "/swagger-ui.html",
+                                "/swagger-ui/**", FrontendOpenApiResource.PATH};
                         requests.requestMatchers(HttpMethod.GET, swaggerPaths).permitAll();
                         requests.requestMatchers(HttpMethod.HEAD, swaggerPaths).permitAll();
                     }

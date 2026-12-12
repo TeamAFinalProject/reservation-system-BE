@@ -23,3 +23,17 @@ app:
       username: ${VALKEY_USERNAME:default.iam-user}
       replication-group-id: ${VALKEY_REPLICATION_GROUP_ID:teama-valkey-prod}
       region: ${AWS_REGION:ap-northeast-2}
+---
+spring:
+  config:
+    activate:
+      on-profile: "prod & !queue"
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:false}
+  enable-default-api-docs: false
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:false}
+    disable-swagger-default-url: true
+    persist-authorization: false
+    url: /openapi/frontend.json

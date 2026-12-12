@@ -46,3 +46,39 @@ tasks.named('test') {
 	inputs.property('runValkeyTests', providers.environmentVariable('RUN_VALKEY_TESTS').orElse('false'))
 	useJUnitPlatform()
 }
+
+def generatedOpenApiDir = layout.buildDirectory.dir('generated/frontend-openapi')
+def generatedOpenApiFile = generatedOpenApiDir.map { it.file('openapi/frontend.json') }
+
+def generateFrontendOpenApi = tasks.register('generateFrontendOpenApi', Test) {
+	dependsOn tasks.named('testClasses')
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	javaLauncher = javaToolchains.launcherFor(java.toolchain)
+	useJUnitPlatform()
+	filter {
+		includeTestsMatching 'com.asbg.backend.global.config.FrontendOpenApiTest'
+	}
+	systemProperty 'frontend.openapi.output', generatedOpenApiFile.get().asFile.absolutePath
+	outputs.file(generatedOpenApiFile)
+	doFirst {
+		java.nio.file.Files.deleteIfExists(generatedOpenApiFile.get().asFile.toPath())
+	}
+	doLast {
+		if (!generatedOpenApiFile.get().asFile.isFile()) {
+			throw new GradleException('Frontend OpenAPI generation did not produce a document.')
+		}
+	}
+}
+
+tasks.named('test') {
+	dependsOn generateFrontendOpenApi
+	classpath += files(generatedOpenApiDir)
+}
+
+tasks.named('bootJar') {
+	dependsOn generateFrontendOpenApi
+	from(generatedOpenApiDir) {
+		into 'BOOT-INF/classes'
+	}
+}
