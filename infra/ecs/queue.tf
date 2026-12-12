@@ -1,5 +1,9 @@
 locals {
   queue_name = "teama-queue-${var.environment}"
+  queue_environment = var.queue.runtime == null ? {} : merge(
+    var.queue.runtime.environment,
+    { CORS_ALLOWED_ORIGINS = join(",", sort(tolist(var.booking_cors_allowed_origins))) }
+  )
 }
 
 resource "aws_lb_target_group" "queue" {
@@ -76,12 +80,16 @@ resource "aws_ecs_task_definition" "queue" {
   }
 
   container_definitions = jsonencode([{
-    name         = "queue"
-    image        = var.queue.runtime.image_uri
-    essential    = true
-    portMappings = [{ containerPort = local.container_port, protocol = "tcp" }]
+    name      = "queue"
+    image     = var.queue.runtime.image_uri
+    essential = true
+    portMappings = [{
+      name          = "queue-8080-tcp"
+      containerPort = local.container_port
+      protocol      = "tcp"
+    }]
     environment = [
-      for name, value in var.queue.runtime.environment : { name = name, value = value }
+      for name, value in local.queue_environment : { name = name, value = value }
     ]
     secrets = [
       for name, selector in var.queue.runtime.secret_value_from : { name = name, valueFrom = selector }

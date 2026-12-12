@@ -103,7 +103,7 @@ run "booking_prod_external_secrets_endpoint" {
       aws_ecs_task_definition.booking.task_role_arn == var.booking_task_role_arn &&
       aws_ecs_task_definition.booking.execution_role_arn != aws_ecs_task_definition.booking.task_role_arn &&
       tomap({ for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.name => env.value }) ==
-      tomap({ SPRING_PROFILES_ACTIVE = "prod", VALKEY_HOST = "valkey.example.test", VALKEY_IAM_AUTH_ENABLED = "true" }) &&
+      tomap({ SPRING_PROFILES_ACTIVE = "prod", SWAGGER_ENABLED = "false", QUEUE_SCHEDULER_ENABLED = "true", VALKEY_HOST = "valkey.example.test", VALKEY_IAM_AUTH_ENABLED = "true" }) &&
       tomap({ for secret in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].secrets : secret.name => secret.valueFrom }) ==
       var.db_secret_value_from
     )
@@ -173,9 +173,10 @@ run "booking_role_runtime" {
   command = plan
 
   variables {
-    spring_profile        = "prod,booking"
-    desired_count         = 1
-    booking_task_role_arn = "arn:aws:iam::111122223333:role/booking-application"
+    spring_profile                  = "prod,booking"
+    desired_count                   = 1
+    booking_queue_scheduler_enabled = false
+    booking_task_role_arn           = "arn:aws:iam::111122223333:role/booking-application"
     booking_valkey = {
       host             = "valkey.example.test"
       iam_auth_enabled = true
@@ -191,7 +192,7 @@ run "booking_role_runtime" {
   assert {
     condition = (
       tomap({ for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.name => env.value }) ==
-      tomap({ SPRING_PROFILES_ACTIVE = "prod,booking", VALKEY_HOST = "valkey.example.test", VALKEY_IAM_AUTH_ENABLED = "true" }) &&
+      tomap({ SPRING_PROFILES_ACTIVE = "prod,booking", SWAGGER_ENABLED = "false", QUEUE_SCHEDULER_ENABLED = "false", VALKEY_HOST = "valkey.example.test", VALKEY_IAM_AUTH_ENABLED = "true" }) &&
       aws_ecs_task_definition.booking.task_role_arn == var.booking_task_role_arn &&
       tomap({ for secret in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].secrets : secret.name => secret.valueFrom }) ==
       var.db_secret_value_from
@@ -253,4 +254,58 @@ run "mixed_role_profile_rejected" {
   }
 
   expect_failures = [var.spring_profile]
+}
+
+run "booking_final_runtime_and_two_az_service" {
+  command = plan
+
+  variables {
+    desired_count                   = 2
+    booking_swagger_enabled         = true
+    booking_cors_allowed_origins    = ["https://frontend.example.test"]
+    booking_queue_scheduler_enabled = false
+    booking_task_role_arn           = "arn:aws:iam::111122223333:role/booking-application"
+    booking_valkey = {
+      host             = "valkey.example.test"
+      iam_auth_enabled = true
+    }
+    db_secret_value_from = {
+      DB_URL      = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:url::"
+      DB_USERNAME = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:username::"
+      DB_PASSWORD = "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:fixture:password::"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_ecs_service.booking.desired_count == 2 &&
+      aws_ecs_service.booking.availability_zone_rebalancing == "ENABLED" &&
+      tomap({ for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.name => env.value }) == tomap({
+        SPRING_PROFILES_ACTIVE  = "prod"
+        SWAGGER_ENABLED         = "true"
+        QUEUE_SCHEDULER_ENABLED = "false"
+        CORS_ALLOWED_ORIGINS    = "https://frontend.example.test"
+        VALKEY_HOST             = "valkey.example.test"
+        VALKEY_IAM_AUTH_ENABLED = "true"
+      })
+    )
+    error_message = "Booking final runtime must support Swagger, exact CORS origins, the approved Worker handoff, and two AZs."
+  }
+
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].portMappings[0].name == "booking-8080-tcp"
+    error_message = "Booking port mapping name must match the live ECS registration convention."
+  }
+}
+
+run "booking_swagger_defaults_off_and_worker_alias_contract" {
+  command = plan
+
+  assert {
+    condition = (
+      tomap({ for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.name => env.value })["SWAGGER_ENABLED"] == "false" &&
+      tomap({ for env in jsondecode(aws_ecs_task_definition.booking.container_definitions)[0].environment : env.name => env.value })["QUEUE_SCHEDULER_ENABLED"] == "true"
+    )
+    error_message = "Swagger must remain opt-in while integrated Booking keeps the existing scheduler default."
+  }
 }
