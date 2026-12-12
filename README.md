@@ -24,14 +24,14 @@
 
 ![AWS 아키텍처 (MVP)](docs/architecture-mvp.png)
 
-1. **접속 및 트래픽 방어**: 사용자가 접속하면 Route 53과 CloudFront를 통해 서비스를 제공하고, AWS WAF가 비정상적인 요청을 필터링합니다. CloudFront는 `/queue/*`, `/booking/*` 요청을 VPC Origin을 통해 Private ALB로 전달합니다.
-2. **대기열 등록**: ECS에서 동작하는 Queue / Admission Worker가 대기 요청을 접수하고, ElastiCache(Valkey)에 순번과 대기 상태를 저장합니다.
-3. **입장 제어**: Queue / Admission Worker가 예약 서버의 처리 용량에 맞춰 대기 순서대로 사용자의 입장을 허용합니다.
-4. **예약 처리**: 입장 토큰을 가진 사용자만 Booking API에 접근하며, RDS PostgreSQL 트랜잭션으로 중복 예약을 방지합니다.
+1. **접속 및 트래픽 방어**: 사용자가 접속하면 Route 53과 CloudFront를 통해 서비스를 제공하고, AWS WAF가 비정상적인 요청을 필터링합니다. CloudFront는 요청을 VPC Origin을 통해 Private ALB로 전달하고, ALB가 경로에 따라 Queue 서비스(`/api/queue`, `/api/queue/*`)와 Booking 서비스(그 외 `/api/*`)로 나눕니다.
+2. **대기열 등록**: ECS의 Queue 서비스가 대기 요청을 접수하고, ElastiCache(Valkey)에 순번과 대기 상태를 저장합니다.
+3. **입장 제어**: 같은 Queue 서비스 안의 Admission Worker(스케줄러)가 예약 서버의 처리 용량에 맞춰 대기 순서대로 입장 토큰을 발급합니다. Queue Task가 여러 개여도 입장 처리는 Valkey에서 원자적으로 실행되어 허용 인원을 넘지 않고 토큰도 중복 발급되지 않습니다.
+4. **예약 처리**: 입장 토큰을 가진 사용자만 Booking 서비스에 접근하며, RDS PostgreSQL 트랜잭션으로 중복 예약을 방지합니다. 로그인·회원가입 등 인증 API도 Booking 서비스가 처리합니다.
 5. **모니터링**: CloudWatch에서 대기열 및 예약 처리 상태와 서버 성능을 관찰합니다.
 6. **Phase 2 (MVP 제외)**: 예약 정보와 Outbox 이벤트를 함께 저장하고, SQS와 Lambda를 통해 예약 완료 이메일 알림을 별도로 처리합니다.
 
-MVP에서는 API Gateway와 Queue Lambda를 제외하고, CloudFront에서 Private ALB를 거쳐 ECS로 바로 연결합니다. 서울 리전(ap-northeast-2)의 두 가용 영역(A, C)에 서버를 분산 배치합니다.
+Queue 서비스와 Booking 서비스는 같은 코드·이미지를 Spring 프로파일(`prod,queue` / `prod,booking`)로 나누어 실행하며, 서비스 사이의 HTTP 호출 없이 공유 Valkey(세션·대기열)와 PostgreSQL로만 연결됩니다. MVP에서는 API Gateway와 Queue Lambda를 제외하고, CloudFront에서 Private ALB를 거쳐 ECS로 바로 연결합니다. 서울 리전(ap-northeast-2)의 두 가용 영역(A, C)에 서버를 분산 배치합니다.
 
 ## 기술 스택
 
@@ -42,7 +42,7 @@ MVP에서는 API Gateway와 Queue Lambda를 제외하고, CloudFront에서 Priva
 | Build | Gradle (Groovy) |
 | Database | PostgreSQL (AWS RDS) |
 | ORM | Spring Data JPA (Hibernate) |
-| 대기열 저장소 | Valkey (AWS ElastiCache, Redis 호환) - 도입 예정 |
+| 대기열 저장소 | Valkey (AWS ElastiCache, Redis 호환) - 세션·대기열 저장 |
 | 기타 | Lombok, Validation, Spring Boot Actuator |
 | 테스트 | JUnit, H2 (인메모리 DB, PostgreSQL 모드) |
 | 인프라 | AWS (Route 53, CloudFront, WAF, ALB, ECS, CloudWatch, Parameter Store) |
@@ -222,7 +222,7 @@ RENAME CONSTRAINT uk_members_username TO uk_member_username;
 COMMIT;
 ```
 
-### 세션 저장 및 향후 Queue Lambda 연동
+### 세션 저장 및 Queue 서비스 연동
 
 `ASBG_SESSION`은 Spring Session 기본 Base64 인코딩을 사용하는 HttpOnly 쿠키입니다. Path는 `/`, SameSite는 `Lax`, Secure는 prod에서 활성화됩니다. Spring Session 4.1.2의 Redis 세션 키는 `asbg:auth:session:sessions:<sessionId>`이며, `sessionAttr:SPRING_SECURITY_CONTEXT`에 Spring Security 인증이 JDK 직렬화로 저장됩니다. 인증 주체는 `MemberPrincipal(memberId, username)`이며 인증 자격 증명은 세션에 저장하지 않습니다. 이 저장 형식은 외부 공개 계약이 아니므로 Java 타입과 직렬화 호환성을 함께 검증해야 합니다.
 
@@ -230,7 +230,7 @@ COMMIT;
 
 로그아웃은 활성 키를 폐기하고 세션을 삭제합니다. 탈퇴는 비밀번호 확인 후 같은 방식으로 인증을 먼저 폐기하고 회원을 삭제합니다. 삭제가 FK 등으로 실패하면 회원은 남고 다시 로그인할 수 있습니다. Valkey 접근이 실패하면 인증·상태 변경을 허용하지 않습니다. 이 순서는 DB와 Valkey 사이의 단일 트랜잭션을 전제하지 않습니다.
 
-Queue Lambda는 Spring MVC의 세션 필터가 자동 적용되는 환경이 아니므로 세션과 활성 키, 쿠키 파싱, 유휴 갱신 및 절대 만료를 일관되게 검증해야 합니다. CloudFront에서 인증 쿠키가 해당 Origin으로 전달되도록 구성하고 사용자별 응답과 대기 현황의 공유 캐싱을 방지해야 합니다. Lambda의 쿠키 기반 상태 변경에도 CSRF 보호가 필요합니다. 실제 연동은 후속 단계에서 검증합니다.
+Queue 서비스(`prod,queue`)도 같은 Spring Session 설정으로 이 세션을 읽습니다. 세션 키 네임스페이스와 쿠키, 유휴·절대 만료 시간, Valkey 접속 환경변수가 Booking 서비스와 다르면 한쪽에서 로그인한 세션을 다른 쪽이 인식하지 못하므로 항상 같은 값으로 맞춰야 합니다. Queue 서비스는 요청마다 DB를 조회하지 않고 세션에 저장된 인증 정보를 사용하며, DB 연결은 기동 시에만 필요합니다. 쿠키 기반 상태 변경 요청(대기열 진입·취소 등)에는 Booking과 동일하게 CSRF 헤더가 필요합니다. CloudFront에서 인증 쿠키가 Origin으로 전달되도록 구성하고, 사용자별 응답과 대기 현황이 공유 캐시에 저장되지 않게 해야 합니다.
 
 ## 프로젝트 구조
 

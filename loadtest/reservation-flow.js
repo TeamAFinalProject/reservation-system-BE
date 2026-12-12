@@ -1,0 +1,364 @@
+// 대기열 진입부터 예약 확정까지의 사용자 흐름 부하 테스트 (k6)
+//
+// 흐름: 회원가입(최초 1회) → 로그인 → 대기열 진입 → 상태 폴링 → 입장 토큰 수신
+//       → 예약 가능 날짜·시간대 조회 → 예약 확정 → 정리(예약 취소 또는 대기열 취소)
+//
+// 실행 예:
+//   k6 run -e BASE_URL=http://localhost:8080 -e PROFILE=smoke loadtest/reservation-flow.js
+//   k6 run -e BASE_URL=https://<도메인> -e PROFILE=load -e VUS=100 -e LABEL=before loadtest/reservation-flow.js
+//
+// 분리 실행(로컬): Queue와 Booking을 다른 포트로 띄웠다면 QUEUE_URL만 따로 지정한다.
+//   k6 run -e BASE_URL=http://localhost:8082 -e QUEUE_URL=http://localhost:8081 loadtest/reservation-flow.js
+//
+// 자세한 옵션과 주의 사항은 loadtest/README.md 참고.
+
+import http from 'k6/http';
+import { check, fail, sleep } from 'k6';
+import { Counter, Rate, Trend } from 'k6/metrics';
+import { textSummary } from 'https://jslib.k6.io/k6-summary/0.0.2/index.js';
+
+// ---------------------------------------------------------------------------
+// 설정
+// ---------------------------------------------------------------------------
+
+const BASE_URL = trimSlash(__ENV.BASE_URL || 'http://localhost:8080'); // 인증·슬롯·예약 API
+const QUEUE_URL = trimSlash(__ENV.QUEUE_URL || BASE_URL);              // 대기열 API (ALB에서는 BASE_URL과 같음)
+const PROFILE = __ENV.PROFILE || 'smoke';                              // smoke | load
+const VUS = toInt(__ENV.VUS, 50);
+const RAMP_UP = __ENV.RAMP_UP || '1m';
+const DURATION = __ENV.DURATION || '5m';
+const RAMP_DOWN = __ENV.RAMP_DOWN || '30s';
+const LABEL = __ENV.LABEL || 'run';                                    // 결과 파일 이름 (before / after 등)
+
+const USER_PREFIX = __ENV.USER_PREFIX || 'lt_user_';                   // 아이디 = USER_PREFIX + VU 번호
+const PASSWORD = __ENV.LOADTEST_PASSWORD || 'loadtest-password-1!';
+const POLL_INTERVAL = toFloat(__ENV.POLL_INTERVAL, 1);                 // 상태 조회 간격(초)
+const QUEUE_TIMEOUT = toFloat(__ENV.QUEUE_TIMEOUT, 600);               // 입장 대기 최대 시간(초)
+const SLOT_PICK = __ENV.SLOT_PICK || 'random';                         // random | first (first는 한 시간대에 몰아서 마감 경쟁 유도)
+const CLEANUP = (__ENV.CLEANUP || 'true') === 'true';                  // 확정한 예약을 바로 취소해 다음 반복에서 다시 예약
+const THINK_TIME = toFloat(__ENV.THINK_TIME, 1);                       // 반복 사이 쉬는 시간(초)
+const LOG_FAILURES = toInt(__ENV.LOG_FAILURES, 3);                     // VU마다 실패 응답을 콘솔에 몇 번까지 출력할지
+
+// ---------------------------------------------------------------------------
+// 지표
+// ---------------------------------------------------------------------------
+
+const queueWait = new Trend('queue_wait_ms', true);       // 대기열 진입 → 입장 토큰 수신
+const flowDuration = new Trend('flow_duration_ms', true); // 대기열 진입 → 예약 확정 응답
+const flowSuccess = new Rate('flow_success');             // 예약 확정까지 성공한 반복 비율
+const soldOut = new Counter('sold_out');                  // 시간대 마감(RESERVATION_409_1) 또는 예약 가능 시간대 없음
+const queueTimeout = new Counter('queue_timeout');        // QUEUE_TIMEOUT 안에 입장하지 못함
+const unexpected = new Counter('unexpected_response');    // 예상하지 못한 상태 코드
+
+// ---------------------------------------------------------------------------
+// 시나리오
+// ---------------------------------------------------------------------------
+
+const scenarios = {
+    smoke: {
+        executor: 'per-vu-iterations',
+        vus: 1,
+        iterations: toInt(__ENV.ITERATIONS, 1),
+        maxDuration: '15m',
+    },
+    load: {
+        executor: 'ramping-vus',
+        startVUs: 0,
+        stages: [
+            { duration: RAMP_UP, target: VUS },
+            { duration: DURATION, target: VUS },
+            { duration: RAMP_DOWN, target: 0 },
+        ],
+        gracefulRampDown: '1m',
+    },
+};
+
+if (!scenarios[PROFILE]) {
+    throw new Error(`PROFILE은 ${Object.keys(scenarios).join(', ')} 중 하나여야 합니다: ${PROFILE}`);
+}
+
+export const options = {
+    scenarios: { [PROFILE]: scenarios[PROFILE] },
+    // 기준값은 참고용. 분리 전후 비교는 summary의 실제 수치로 한다.
+    thresholds: {
+        http_req_failed: ['rate<0.01'],
+        'http_req_duration{name:queue_status}': ['p(95)<500'],
+        'http_req_duration{name:reservation_confirm}': ['p(95)<1000'],
+        flow_success: ['rate>0.95'],
+        // 아래는 기준값이 아니라 API별 응답 시간을 요약에 표시하기 위한 항목 (항상 통과)
+        'http_req_duration{name:auth_login}': ['max>=0'],
+        'http_req_duration{name:queue_enter}': ['max>=0'],
+        'http_req_duration{name:slot_dates}': ['max>=0'],
+        'http_req_duration{name:slot_list}': ['max>=0'],
+        'http_req_duration{name:reservation_cancel}': ['max>=0'],
+    },
+    summaryTrendStats: ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
+    // k6는 기본적으로 반복이 끝날 때마다 쿠키를 지운다. 그러면 2번째 반복부터 세션 쿠키 없이
+    // 요청해 403(CSRF)이 난다. 실제 사용자처럼 로그인 세션을 유지하려고 쿠키를 지우지 않는다.
+    noCookiesReset: true,
+};
+
+// 409는 시나리오상 정상적으로 나올 수 있는 응답(중복 가입, 시간대 마감)이라 실패율에서 뺀다.
+const OK_OR_CONFLICT = http.expectedStatuses({ min: 200, max: 299 }, 409);
+
+// ---------------------------------------------------------------------------
+// VU별 상태 (k6는 VU마다 모듈을 따로 실행하므로 전역 변수가 VU 단위로 유지됨)
+// ---------------------------------------------------------------------------
+
+let loggedIn = false;
+let csrf = null; // { headerName, token }
+let loggedFailures = 0;
+
+export default function () {
+    runFlow();
+    // 실패해서 일찍 끝난 반복도 쉬었다가 다음 반복을 시작한다.
+    // (쉬지 않으면 실패한 VU가 쉬지 않고 요청을 보내 서버에 비정상적인 부하가 걸림)
+    sleep(THINK_TIME);
+}
+
+function runFlow() {
+    if (!loggedIn) {
+        login();
+    }
+
+    const browserId = uuidv4(); // 반복마다 새 탭으로 취급
+    const startedAt = Date.now();
+
+    if (!enterQueue(browserId)) {
+        flowSuccess.add(false);
+        return;
+    }
+
+    const token = waitForAdmission(browserId);
+    if (!token) {
+        flowSuccess.add(false);
+        leaveQueue(browserId);
+        return;
+    }
+    queueWait.add(Date.now() - startedAt);
+
+    const slotId = pickSlot(token);
+    if (slotId === null || slotId === SOLD_OUT) {
+        // 요청 실패는 expectStatus에서 이미 unexpected_response로 집계됨
+        if (slotId === SOLD_OUT) {
+            soldOut.add(1);
+        }
+        flowSuccess.add(false);
+        leaveQueue(browserId);
+        return;
+    }
+
+    const reservationId = confirmReservation(token, slotId);
+    if (!reservationId) {
+        flowSuccess.add(false);
+        leaveQueue(browserId);
+        return;
+    }
+    flowDuration.add(Date.now() - startedAt);
+    flowSuccess.add(true);
+
+    if (CLEANUP) {
+        cancelReservation(reservationId);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 단계별 요청
+// ---------------------------------------------------------------------------
+
+function login() {
+    const username = `${USER_PREFIX}${__VU}`;
+    const body = JSON.stringify({ username, password: PASSWORD });
+
+    refreshCsrf();
+    const signup = http.post(`${BASE_URL}/api/members`, body, {
+        headers: jsonHeaders(),
+        tags: { name: 'member_signup' },
+        responseCallback: OK_OR_CONFLICT, // 이미 가입된 아이디(MEMBER_409_1)면 그대로 로그인
+    });
+    expectStatus(signup, [201, 409], 'member_signup');
+
+    refreshCsrf();
+    const res = http.post(`${BASE_URL}/api/auth/login`, body, {
+        headers: jsonHeaders(),
+        tags: { name: 'auth_login' },
+    });
+    if (!expectStatus(res, [200], 'auth_login')) {
+        fail(`로그인 실패: ${username} → ${res.status} ${errorCode(res)}`);
+    }
+    refreshCsrf(); // 로그인하면 세션이 바뀌므로 CSRF 토큰을 다시 받아야 한다.
+    loggedIn = true;
+}
+
+function enterQueue(browserId) {
+    const res = http.post(`${QUEUE_URL}/api/queue`, null, {
+        headers: { ...csrfHeader(), 'X-Browser-Id': browserId },
+        tags: { name: 'queue_enter' },
+    });
+    if (res.status === 401) {
+        loggedIn = false; // 세션 만료·교체. 다음 반복에서 다시 로그인
+    }
+    return expectStatus(res, [200], 'queue_enter');
+}
+
+function waitForAdmission(browserId) {
+    const deadline = Date.now() + QUEUE_TIMEOUT * 1000;
+    while (Date.now() < deadline) {
+        const res = http.get(`${QUEUE_URL}/api/queue`, {
+            headers: { 'X-Browser-Id': browserId },
+            tags: { name: 'queue_status' },
+        });
+        if (!expectStatus(res, [200], 'queue_status')) {
+            return null;
+        }
+        const data = res.json('data');
+        if (data && data.canEnter && data.admissionToken) {
+            return data.admissionToken;
+        }
+        sleep(POLL_INTERVAL);
+    }
+    queueTimeout.add(1);
+    return null;
+}
+
+const SOLD_OUT = 'SOLD_OUT';
+
+// 반환값: slotId, 예약 가능한 시간대가 없으면 SOLD_OUT, 요청이 실패하면 null
+function pickSlot(token) {
+    const headers = { 'X-Admission-Token': token };
+
+    const datesRes = http.get(`${BASE_URL}/api/slots/dates`, { headers, tags: { name: 'slot_dates' } });
+    if (!expectStatus(datesRes, [200], 'slot_dates')) {
+        return null;
+    }
+    const dates = (datesRes.json('data.dates') || []).filter((d) => d.isAvailable);
+    if (dates.length === 0) {
+        return SOLD_OUT;
+    }
+    const date = choose(dates).date;
+
+    const slotsRes = http.get(`${BASE_URL}/api/slots?date=${date}`, {
+        headers,
+        tags: { name: 'slot_list' },
+    });
+    if (!expectStatus(slotsRes, [200], 'slot_list')) {
+        return null;
+    }
+    const slots = (slotsRes.json('data.slots') || []).filter((s) => s.isAvailable);
+    return slots.length === 0 ? SOLD_OUT : choose(slots).slotId;
+}
+
+function confirmReservation(token, slotId) {
+    const res = http.post(`${BASE_URL}/api/reservations`, JSON.stringify({ slotId }), {
+        headers: { ...jsonHeaders(), 'X-Admission-Token': token },
+        tags: { name: 'reservation_confirm' },
+        responseCallback: OK_OR_CONFLICT,
+    });
+    if (res.status === 409) {
+        const code = errorCode(res);
+        if (code === 'RESERVATION_409_1') {
+            soldOut.add(1); // 조회와 확정 사이에 마감됨 (정상 경쟁)
+        } else {
+            // QUEUE_409_2: 이전 반복의 예약이 남아 있음 (CLEANUP=false이거나 취소 실패)
+            unexpected.add(1, { name: 'reservation_confirm', code });
+        }
+        return null;
+    }
+    if (!expectStatus(res, [201], 'reservation_confirm')) {
+        return null;
+    }
+    return res.json('data.reservationId');
+}
+
+function cancelReservation(reservationId) {
+    const res = http.del(`${BASE_URL}/api/reservations/${reservationId}`, null, {
+        headers: csrfHeader(),
+        tags: { name: 'reservation_cancel' },
+    });
+    expectStatus(res, [200], 'reservation_cancel');
+}
+
+function leaveQueue(browserId) {
+    // 입장했지만 예약하지 못한 경우 자리를 바로 반납한다. 기록이 이미 없으면(404) 무시.
+    http.del(`${QUEUE_URL}/api/queue`, null, {
+        headers: { ...csrfHeader(), 'X-Browser-Id': browserId },
+        tags: { name: 'queue_cancel' },
+        responseCallback: http.expectedStatuses(200, 404),
+    });
+}
+
+function refreshCsrf() {
+    const res = http.get(`${BASE_URL}/api/auth/csrf`, { tags: { name: 'auth_csrf' } });
+    if (!expectStatus(res, [200], 'auth_csrf')) {
+        fail(`CSRF 토큰 조회 실패: ${res.status}`);
+    }
+    csrf = res.json('data');
+}
+
+// ---------------------------------------------------------------------------
+// 도우미
+// ---------------------------------------------------------------------------
+
+function csrfHeader() {
+    return csrf ? { [csrf.headerName]: csrf.token } : {};
+}
+
+function jsonHeaders() {
+    return { 'Content-Type': 'application/json', ...csrfHeader() };
+}
+
+function expectStatus(res, statuses, name) {
+    const ok = check(res, { [`${name} ${statuses.join('/')}`]: (r) => statuses.includes(r.status) });
+    if (!ok) {
+        const code = errorCode(res) || 'none';
+        unexpected.add(1, { name, status: String(res.status), code });
+        if (loggedFailures < LOG_FAILURES) {
+            loggedFailures++;
+            const body = typeof res.body === 'string' ? res.body.substring(0, 200) : '';
+            console.warn(`[VU ${__VU}] ${name} → ${res.status} ${code} ${body}`);
+        }
+    }
+    return ok;
+}
+
+function errorCode(res) {
+    try {
+        return res.json('code');
+    } catch (e) {
+        return null;
+    }
+}
+
+function choose(items) {
+    return SLOT_PICK === 'first' ? items[0] : items[Math.floor(Math.random() * items.length)];
+}
+
+function uuidv4() {
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+    });
+}
+
+function trimSlash(url) {
+    return url.replace(/\/+$/, '');
+}
+
+function toInt(value, fallback) {
+    const n = parseInt(value, 10);
+    return Number.isNaN(n) ? fallback : n;
+}
+
+function toFloat(value, fallback) {
+    const n = parseFloat(value);
+    return Number.isNaN(n) ? fallback : n;
+}
+
+// 콘솔 요약과 함께 결과를 JSON으로 저장해 분리 전후를 비교한다.
+export function handleSummary(data) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    return {
+        stdout: textSummary(data, { indent: ' ', enableColors: true }),
+        [`loadtest/results/${LABEL}-${PROFILE}-${stamp}.json`]: JSON.stringify(data, null, 2),
+    };
+}
