@@ -20,6 +20,17 @@ Valkey 키의 세부 규칙과 Lua 스크립트 동작은 [queue 도메인 협�
 
 역할별로 열리는 API와 등록되는 빈은 `ServiceRoleTest`가 검증합니다.
 
+운영(AWS)에서는 `prod` 프로필과 역할 프로필을 함께 씁니다.
+
+| 환경 | `SPRING_PROFILES_ACTIVE` | 설명 |
+| --- | --- | --- |
+| 로컬 | `local,queue` / `local,booking` | 역할 프로필 없이 `local`만 쓰면 통합 실행 |
+| 운영 Queue 서비스 | `prod,queue` | Queue API와 Admission Worker(스케줄러)를 **하나의 ECS 서비스**에서 운영 |
+| 운영 Booking 서비스 | `prod,booking` | 역할을 나누기 전에는 `prod`(통합)로 실행. `prod,booking`에서는 스케줄러가 꺼짐 |
+
+Worker를 별도 ECS 서비스로 분리하지 않으므로, Queue 태스크가 여러 개면 **각 태스크에서 스케줄러가 함께 실행됩니다.**
+입장 처리는 Valkey에서 원자적으로 실행되어 중복 입장과 정원 초과가 생기지 않습니다(8번 참고).
+
 ```mermaid
 flowchart LR
     C[클라이언트] -->|"/api/queue, /api/queue/*"| ALB
@@ -34,7 +45,8 @@ flowchart LR
 
 ## 2. API 라우팅
 
-ALB 경로 기반 라우팅(PR #50)은 대기열 경로만 Queue로 보내고 나머지는 Booking으로 보냅니다.
+ALB 경로 기반 라우팅(PR #50)은 대기열 경로(`/api/queue`, `/api/queue/*`)만 Queue로 보내고, 나머지는 기본 규칙으로 Booking에 보냅니다.
+Terraform에서는 `queue.route_api`가 `false`(기본값)이면 Queue로 가는 실제 라우팅이 꺼져 있으므로, 배포 후에는 이 값이 켜져 있는지 확인해야 합니다.
 
 | 경로 | 메서드 | 라우팅 대상 | 비고 |
 | --- | --- | --- | --- |
@@ -48,6 +60,8 @@ ALB 경로 기반 라우팅(PR #50)은 대기열 경로만 Queue로 보내고 �
 | `/actuator/health` | `GET` | 각 Target Group | ALB 헬스 체크 |
 
 Queue 역할에는 슬롯·예약 API가 없고, Booking 역할에는 대기열 API가 없습니다. 잘못 라우팅되면 `404`가 납니다.
+
+프론트엔드용 OpenAPI 명세와 운영 Swagger UI는 **Booking 서비스에서만** 제공됩니다(`SWAGGER_ENABLED=true`일 때). 요청 순서와 헤더 사용법은 [프론트엔드 OpenAPI 문서](frontend-openapi.md)를 참고하세요.
 
 ## 3. 클라이언트가 두 서비스 사이에서 들고 다니는 값
 
@@ -132,6 +146,14 @@ sequenceDiagram
 | `CORS_ALLOWED_ORIGINS` | 프론트가 두 서비스에 같은 출처로 요청 |
 | Valkey 쓰기 권한 | Booking도 대기열 키에 써야 하므로 읽기 전용 권한으로는 부족 |
 
+Queue 서비스(ECS)에만 따로 필요한 값은 아래와 같습니다.
+
+| 설정 | 값 | 설명 |
+| --- | --- | --- |
+| `SPRING_PROFILES_ACTIVE` | `prod,queue` | `prod`만 쓰면 통합 실행이 되어 Booking 기능까지 열림 |
+| `QUEUE_SCHEDULER_ENABLED` | 최초 `false`, 인계 후 `true` | 처음에는 끈 채로 기동과 연결을 확인하고, Booking의 Worker를 멈춘 뒤 켬 |
+| Valkey 접속 설정 | Booking 태스크와 같은 값 | 다르면 세션과 대기열을 공유하지 못함 |
+
 입장 관련 설정(`QUEUE_ADMISSION_CAPACITY`, `QUEUE_ADMISSION_TTL`, `QUEUE_ADMISSION_GRACE`, `QUEUE_ADMIT_INTERVAL`)과 하트비트 설정은 스케줄러가 도는 **Queue 쪽 값만 적용**됩니다.
 Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 쓰지 않습니다.
 
@@ -160,7 +182,19 @@ Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 �
 | `QUEUE_403_2` | 403 | Queue (상태 조회), Booking (토큰 검증) | 입장 토큰 만료. 대기열에 다시 진입해야 함 |
 | `RESERVATION_409_1` | 409 | Booking | 시간대 마감 |
 
-## 10. 검증 현황
+## 10. 운영(ECS) 전환 순서
+
+Queue 서비스는 먼저 등록만 해두고(`desired_count=0`, `route_api=false`) 아래 순서로 켭니다. 세부 절차와 Terraform 변수는 [`infra/ecs/README.md`](../infra/ecs/README.md)가 기준입니다.
+
+1. Booking은 통합 `prod` 프로필로 유지하고, Queue 서비스를 등록합니다.
+2. 두 서비스의 자동 배포를 멈추고, Booking의 스케줄러를 끕니다.
+3. Queue 서비스를 기동하고 연결을 확인한 뒤 Queue의 Worker(`QUEUE_SCHEDULER_ENABLED=true`)를 켭니다.
+4. `route_api=true`로 `/api/queue` 경로를 Queue에 연결하고, 실제 라우팅을 확인한 뒤 Booking을 `prod,booking`으로 바꿉니다.
+5. 자동 배포 소유 태그와 배포 변수를 정리해 다시 켭니다.
+
+순서가 바뀌어 Booking과 Queue의 스케줄러가 동시에 도는 구간이 생겨도 입장 처리가 원자적이라 정원은 넘지 않지만, 인계 시점을 명확하게 하려고 위 순서를 따릅니다.
+
+## 11. 검증 현황
 
 | 항목 | 방법 | 상태 |
 | --- | --- | --- |
@@ -171,4 +205,4 @@ Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 �
 | 대기열부터 예약 완료까지 (분리 실행: Booking에서 받은 세션·CSRF·토큰이 Queue와 오가는지) | k6 smoke, 부하 테스트 (`QUEUE_URL` 지정) | 완료 (로컬) |
 | 다중 Queue 인스턴스에서 중복 입장 | Queue 프로세스 2개 + 부하 테스트, 입장 인원 감시 | 완료 (로컬) |
 | 태스크 종료·재시작 | 부하 중 Queue 1개, Booking을 각각 종료 후 재시작 | 완료 (로컬) |
-| 위 항목들을 AWS(ECS)에서 | 배포 후 같은 시나리오 | 예정 (#50 병합 후) |
+| 위 항목들을 AWS(ECS)에서 | 배포 후 같은 시나리오 | 예정 (#50 병합됨. 운영 Queue 서비스 가동·라우팅 확인 후, 측정 시간대와 요청량은 팀과 조율) |
