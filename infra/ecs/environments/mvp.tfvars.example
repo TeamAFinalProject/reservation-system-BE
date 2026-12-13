@@ -14,9 +14,12 @@ alb_security_group_id  = "<existing-alb-sg-id>"
 task_security_group_id = "<existing-ecs-task-sg-id>"
 manage_vpc_endpoints   = true
 
-desired_count        = 0
-spring_profile       = "prod"
-db_secret_value_from = {}
+desired_count                   = 0
+spring_profile                  = "prod"
+db_secret_value_from            = {}
+booking_swagger_enabled         = false
+booking_cors_allowed_origins    = []
+booking_queue_scheduler_enabled = true
 
 # Booking runtime inputs (required for a running prod service).
 # Set the grace period to the approved live
@@ -28,6 +31,9 @@ db_secret_value_from = {}
 #   host             = "<approved-valkey-host>"
 #   iam_auth_enabled = true
 # }
+# booking_swagger_enabled         = true # Only after the public docs policy is approved.
+# booking_cors_allowed_origins    = ["https://<confirmed-frontend-origin>"]
+# booking_queue_scheduler_enabled = false # Before handing the Worker to Queue.
 # manage_secrets_manager_endpoint = false
 
 # Confirm the listener priority before enabling Queue load balancing.
@@ -63,3 +69,10 @@ queue = {
 #     DB_PASSWORD = "<approved-db-password-secret-selector>"
 #   }
 # }
+
+# Final service sizing is two Tasks per service across the A/C app subnets.
+# Keep Queue disabled above until the approved final deployment and Worker handoff.
+# Set Booking desired_count = 2 and Queue desired_count = 2, then enable Queue
+# routing and Worker only after both services and their targets are verified.
+# Queue CORS_ALLOWED_ORIGINS is injected from booking_cors_allowed_origins;
+# do not duplicate it in queue.runtime.environment.

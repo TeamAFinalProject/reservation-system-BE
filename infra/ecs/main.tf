@@ -73,9 +73,21 @@ resource "aws_ecs_task_definition" "booking" {
     image     = "${data.aws_ecr_repository.booking.repository_url}@${data.aws_ecr_image.booking.image_digest}"
     essential = true
 
-    portMappings = [{ containerPort = local.container_port, protocol = "tcp" }]
+    portMappings = [{
+      name          = "booking-8080-tcp"
+      containerPort = local.container_port
+      protocol      = "tcp"
+    }]
     environment = concat(
       [{ name = "SPRING_PROFILES_ACTIVE", value = var.spring_profile }],
+      var.spring_profile == "smoke" ? [] : [
+        { name = "SWAGGER_ENABLED", value = tostring(var.booking_swagger_enabled) },
+        { name = "QUEUE_SCHEDULER_ENABLED", value = tostring(var.booking_queue_scheduler_enabled) }
+      ],
+      length(var.booking_cors_allowed_origins) == 0 ? [] : [{
+        name  = "CORS_ALLOWED_ORIGINS"
+        value = join(",", sort(tolist(var.booking_cors_allowed_origins)))
+      }],
       var.spring_profile == "smoke" ? [{
         name  = "JAVA_TOOL_OPTIONS"
         value = "-XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:ActiveProcessorCount=1"
@@ -109,6 +121,7 @@ resource "aws_ecs_service" "booking" {
   desired_count                     = var.desired_count
   tags                              = var.enable_github_actions_deploy ? { DeploymentOwner = "github-actions" } : {}
   health_check_grace_period_seconds = var.booking_health_check_grace_period_seconds
+  availability_zone_rebalancing     = "ENABLED"
 
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
