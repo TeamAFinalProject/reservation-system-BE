@@ -12,6 +12,12 @@
 
 `reservation-system-FE`의 `develop` 브랜치에서 OIDC로 배포 역할을 사용합니다. 저장소 변수 `AWS_ROLE_ARN`에는 Terraform 출력 `frontend_deploy_role_arn`을 설정합니다.
 
+FE 워크플로는 배포 job에서 `BUCKET`을 설정합니다. 아래 명령을 Git Bash에서 직접 실행할 때는 먼저 [frontend.tf](frontend.tf)의 버킷 이름을 확인하고 같은 셸에서 설정합니다.
+
+```bash
+export BUCKET='teama-booking-mvp-frontend-109729968560'
+```
+
 1. `aws s3 sync dist/assets/ "s3://$BUCKET/assets/"`로 해시 번들을 먼저 올립니다. `ListBucket`은 `assets/*`에만 허용하므로 버킷 루트에 전체 dist를 sync하면 실패합니다.
 2. `aws s3 cp dist/ "s3://$BUCKET/" --recursive --exclude 'assets/*' --exclude 'index.html'`로 나머지 정적 파일을 올립니다.
 3. `aws s3 cp dist/index.html "s3://$BUCKET/index.html" --cache-control no-cache`로 진입점을 마지막에 교체하고 CloudFront의 `/`와 `/index.html`을 무효화합니다.
