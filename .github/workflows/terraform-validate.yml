@@ -50,6 +50,6 @@ jobs:
       - name: Validate configuration
         run: terraform validate
 
-      - name: Run ECS mock tests
-        if: matrix.stack == 'ecs'
+      - name: Run Terraform mock tests
+        if: matrix.stack == 'ecs' || matrix.stack == 'cloudfront'
         run: terraform test -test-directory=tests

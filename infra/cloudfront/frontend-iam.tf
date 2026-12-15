@@ -15,7 +15,7 @@ resource "aws_iam_role" "frontend_deploy" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:TeamAFinalProject/reservation-system-FE:ref:refs/heads/develop"
+          "token.actions.githubusercontent.com:sub" = "repo:TeamAFinalProject@355317629/reservation-system-FE@1453902653:ref:refs/heads/develop"
         }
       }
     }]

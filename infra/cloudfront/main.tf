@@ -71,7 +71,14 @@ resource "aws_cloudfront_distribution" "booking" {
   }
 
   dynamic "ordered_cache_behavior" {
-    for_each = ["/swagger-ui.html", "/swagger-ui/*", "/v3/api-docs", "/v3/api-docs/*", "/openapi/*"]
+    for_each = [
+      "/swagger-ui.html",
+      "/swagger-ui/*",
+      "/v3/api-docs",
+      "/v3/api-docs/*",
+      "/openapi/*",
+      "/actuator/health",
+    ]
     content {
       path_pattern           = ordered_cache_behavior.value
       target_origin_id       = local.booking_origin_id

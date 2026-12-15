@@ -1,4 +1,9 @@
 
+output "frontend_origin" {
+  description = "HTTPS origin for the shared ECS booking_cors_allowed_origins list."
+  value       = "https://${aws_cloudfront_distribution.booking.domain_name}"
+}
+
 provider "aws" {
   alias               = "seoul"
   region              = "ap-northeast-2"
