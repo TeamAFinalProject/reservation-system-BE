@@ -14,11 +14,12 @@ alb_security_group_id  = "<existing-alb-sg-id>"
 task_security_group_id = "<existing-ecs-task-sg-id>"
 manage_vpc_endpoints   = true
 
+# booking_cors_allowed_origins is shared by Booking and Queue. Use [] for smoke.
 desired_count                   = 0
 spring_profile                  = "prod"
 db_secret_value_from            = {}
 booking_swagger_enabled         = false
-booking_cors_allowed_origins    = []
+booking_cors_allowed_origins    = ["https://d1bocbc1l12vyx.cloudfront.net"]
 booking_queue_scheduler_enabled = true
 
 # Booking runtime inputs (required for a running prod service).
@@ -32,7 +33,6 @@ booking_queue_scheduler_enabled = true
 #   iam_auth_enabled = true
 # }
 # booking_swagger_enabled         = true # Only after the public docs policy is approved.
-# booking_cors_allowed_origins    = ["https://<confirmed-frontend-origin>"]
 # booking_queue_scheduler_enabled = false # Before handing the Worker to Queue.
 # manage_secrets_manager_endpoint = false
 

@@ -18,6 +18,7 @@ provider "aws" {
 
 locals {
   booking_origin_id       = "booking-mvp-vpc-origin"
+  frontend_origin_id      = "booking-mvp-frontend-s3"
   caching_disabled_policy = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
 }
 
@@ -26,7 +27,7 @@ resource "aws_cloudfront_distribution" "booking" {
   is_ipv6_enabled = true
   http_version    = "http2"
   price_class     = "PriceClass_All"
-  comment         = "Team A Booking MVP Swagger smoke"
+  comment         = "Team A Booking MVP frontend and API"
 
   origin {
     origin_id   = local.booking_origin_id
@@ -39,12 +40,24 @@ resource "aws_cloudfront_distribution" "booking" {
     }
   }
 
+  origin {
+    origin_id                = local.frontend_origin_id
+    domain_name              = aws_s3_bucket.frontend.bucket_regional_domain_name
+    origin_access_control_id = aws_cloudfront_origin_access_control.frontend.id
+  }
+
   default_cache_behavior {
-    target_origin_id       = local.booking_origin_id
+    target_origin_id       = local.frontend_origin_id
     viewer_protocol_policy = "redirect-to-https"
     allowed_methods        = ["GET", "HEAD"]
     cached_methods         = ["GET", "HEAD"]
     cache_policy_id        = local.caching_disabled_policy
+    compress               = true
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.frontend_spa.arn
+    }
   }
 
   ordered_cache_behavior {
@@ -55,6 +68,37 @@ resource "aws_cloudfront_distribution" "booking" {
     cached_methods           = ["GET", "HEAD"]
     cache_policy_id          = local.caching_disabled_policy
     origin_request_policy_id = aws_cloudfront_origin_request_policy.booking_api.id
+  }
+
+  dynamic "ordered_cache_behavior" {
+    for_each = [
+      "/swagger-ui.html",
+      "/swagger-ui/*",
+      "/v3/api-docs",
+      "/v3/api-docs.yaml",
+      "/v3/api-docs/*",
+      "/openapi/*",
+      "/actuator/health",
+    ]
+    content {
+      path_pattern           = ordered_cache_behavior.value
+      target_origin_id       = local.booking_origin_id
+      viewer_protocol_policy = "redirect-to-https"
+      allowed_methods        = ["GET", "HEAD"]
+      cached_methods         = ["GET", "HEAD"]
+      cache_policy_id        = local.caching_disabled_policy
+    }
+  }
+
+  # Vite emits content-hashed bundles under /assets/.
+  ordered_cache_behavior {
+    path_pattern           = "/assets/*"
+    target_origin_id       = local.frontend_origin_id
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    cache_policy_id        = data.aws_cloudfront_cache_policy.frontend_assets.id
+    compress               = true
   }
 
   restrictions {
