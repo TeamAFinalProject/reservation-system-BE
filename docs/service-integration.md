@@ -31,6 +31,9 @@ Valkey 키의 세부 규칙과 Lua 스크립트 동작은 [queue 도메인 협�
 Worker를 별도 ECS 서비스로 분리하지 않으므로, Queue 태스크가 여러 개면 **각 태스크에서 스케줄러가 함께 실행됩니다.**
 입장 처리는 Valkey에서 원자적으로 실행되어 중복 입장과 정원 초과가 생기지 않습니다(8번 참고).
 
+최종 운영 구성(인프라 담당 확인, 2026-12-13)은 Queue와 Booking 서비스 모두 `desired_count=2`로 AZ A·C에 하나씩, 총 4개 태스크입니다.
+Queue는 `route_api=true`, `QUEUE_SCHEDULER_ENABLED=true`로 켜며, CORS 허용 Origin은 두 서비스에 같은 값을 적용합니다. 현재 Queue 서비스는 아직 생성되지 않은 상태입니다.
+
 ```mermaid
 flowchart LR
     C[클라이언트] -->|"/api/queue, /api/queue/*"| ALB
@@ -205,4 +208,4 @@ Queue 서비스는 먼저 등록만 해두고(`desired_count=0`, `route_api=fals
 | 대기열부터 예약 완료까지 (분리 실행: Booking에서 받은 세션·CSRF·토큰이 Queue와 오가는지) | k6 smoke, 부하 테스트 (`QUEUE_URL` 지정) | 완료 (로컬) |
 | 다중 Queue 인스턴스에서 중복 입장 | Queue 프로세스 2개 + 부하 테스트, 입장 인원 감시 | 완료 (로컬) |
 | 태스크 종료·재시작 | 부하 중 Queue 1개, Booking을 각각 종료 후 재시작 | 완료 (로컬) |
-| 위 항목들을 AWS(ECS)에서 | 배포 후 같은 시나리오 | 예정 (#50 병합됨. 운영 Queue 서비스 가동·라우팅 확인 후, 측정 시간대와 요청량은 팀과 조율) |
+| 위 항목들을 AWS(ECS)에서 | 배포 후 같은 시나리오 | 예정 (Queue 서비스 미생성. 최종 분리 배포가 끝나고 인프라 담당이 공유하면 진행하며, 측정 시간대와 요청량은 팀과 조율) |
