@@ -13,6 +13,7 @@
 // 자세한 옵션과 주의 사항은 loadtest/README.md 참고.
 
 import http from 'k6/http';
+import exec from 'k6/execution';
 import { check, fail, sleep } from 'k6';
 import { Counter, Rate, Trend } from 'k6/metrics';
 import { textSummary } from 'https://jslib.k6.io/k6-summary/0.0.2/index.js';
@@ -49,6 +50,7 @@ const flowSuccess = new Rate('flow_success');             // 예약 확정까지
 const soldOut = new Counter('sold_out');                  // 시간대 마감(RESERVATION_409_1) 또는 예약 가능 시간대 없음
 const queueTimeout = new Counter('queue_timeout');        // QUEUE_TIMEOUT 안에 입장하지 못함
 const unexpected = new Counter('unexpected_response');    // 예상하지 못한 상태 코드
+const confirmUnknown = new Counter('confirm_unknown');    // 예약 확정 결과를 알 수 없음 (응답 유실·5xx)
 
 // ---------------------------------------------------------------------------
 // 시나리오
@@ -108,12 +110,31 @@ const OK_OR_CONFLICT = http.expectedStatuses({ min: 200, max: 299 }, 409);
 let loggedIn = false;
 let csrf = null; // { headerName, token }
 let loggedFailures = 0;
+let flowRecorded = false; // 현재 반복의 flow_success를 이미 기록했는지
+let pendingCancelId = null; // 취소에 실패해 남아 있는 예약 ID. 복구되기 전에는 새로 대기열에 진입하지 않는다.
+
+const SOLD_OUT = 'SOLD_OUT';
+const UNKNOWN = 'UNKNOWN'; // 예약 확정 결과 불명
 
 export default function () {
-    runFlow();
-    // 실패해서 일찍 끝난 반복도 쉬었다가 다음 반복을 시작한다.
+    // fail() 등 예외로 중단된 반복도 flow_success에 실패로 한 번만 기록하고,
+    // 성공·실패와 관계없이 쉬었다가 다음 반복을 시작한다.
     // (쉬지 않으면 실패한 VU가 쉬지 않고 요청을 보내 서버에 비정상적인 부하가 걸림)
-    sleep(THINK_TIME);
+    // 이미 recordFlow()로 기록한 반복은 다시 기록하지 않는다(중복 집계 방지).
+    flowRecorded = false;
+    try {
+        runFlow();
+    } finally {
+        if (!flowRecorded) {
+            recordFlow(false);
+        }
+        sleep(THINK_TIME);
+    }
+}
+
+function recordFlow(ok) {
+    flowRecorded = true;
+    flowSuccess.add(ok);
 }
 
 function runFlow() {
@@ -121,17 +142,27 @@ function runFlow() {
         login();
     }
 
+    // 이전 반복에서 취소하지 못한 예약이 있으면 먼저 정리한다.
+    // 정리하지 못하면 서버가 QUEUE_409_2를 반환하므로 새 대기열 진입을 하지 않는다.
+    if (pendingCancelId !== null) {
+        if (!cancelReservation(pendingCancelId)) {
+            recordFlow(false);
+            return;
+        }
+        pendingCancelId = null;
+    }
+
     const browserId = uuidv4(); // 반복마다 새 탭으로 취급
     const startedAt = Date.now();
 
     if (!enterQueue(browserId)) {
-        flowSuccess.add(false);
+        recordFlow(false);
         return;
     }
 
     const token = waitForAdmission(browserId);
     if (!token) {
-        flowSuccess.add(false);
+        recordFlow(false);
         leaveQueue(browserId);
         return;
     }
@@ -143,22 +174,36 @@ function runFlow() {
         if (slotId === SOLD_OUT) {
             soldOut.add(1);
         }
-        flowSuccess.add(false);
+        recordFlow(false);
         leaveQueue(browserId);
         return;
     }
 
     const reservationId = confirmReservation(token, slotId);
+    if (reservationId === UNKNOWN) {
+        // 응답을 받지 못했지만 서버에서는 예약이 커밋됐을 수 있다.
+        // 예약을 확인·정리할 수 없는 상태로 다음 반복을 진행하면 QUEUE_409_2로 계속 실패하고
+        // 예약이 남으므로, 결과 불명으로 집계하고 실행을 중단한다.
+        confirmUnknown.add(1);
+        recordFlow(false);
+        leaveQueue(browserId);
+        exec.test.abort(
+            `[VU ${__VU}] 예약 확정 결과 불명. 서버에 예약이 남았을 수 있어 실행을 중단합니다. ` +
+            `${USER_PREFIX}${__VU} 계정의 예약을 확인·정리한 뒤 다시 실행하세요.`,
+        );
+        return;
+    }
     if (!reservationId) {
-        flowSuccess.add(false);
+        recordFlow(false);
         leaveQueue(browserId);
         return;
     }
     flowDuration.add(Date.now() - startedAt);
-    flowSuccess.add(true);
+    recordFlow(true);
 
-    if (CLEANUP) {
-        cancelReservation(reservationId);
+    if (CLEANUP && !cancelReservation(reservationId)) {
+        // 취소 실패 시 예약 ID를 보존해 다음 반복에서 대기열 진입 전에 다시 취소한다.
+        pendingCancelId = reservationId;
     }
 }
 
@@ -190,14 +235,21 @@ function login() {
     loggedIn = true;
 }
 
+// 세션 만료·교체(401) 또는 그로 인한 CSRF 토큰 불일치(403 COMMON_403)면 다음 반복에서 다시 로그인한다.
+// 세션이 무효화되면 CSRF 검사가 인증보다 먼저 실패해 401이 아니라 403이 온다.
+// 재로그인하면 login()이 CSRF 토큰도 새로 받는다.
+function markSessionExpired(res) {
+    if (res.status === 401 || (res.status === 403 && errorCode(res) === 'COMMON_403')) {
+        loggedIn = false;
+    }
+}
+
 function enterQueue(browserId) {
     const res = http.post(`${QUEUE_URL}/api/queue`, null, {
         headers: { ...csrfHeader(), 'X-Browser-Id': browserId },
         tags: { name: 'queue_enter' },
     });
-    if (res.status === 401) {
-        loggedIn = false; // 세션 만료·교체. 다음 반복에서 다시 로그인
-    }
+    markSessionExpired(res);
     return expectStatus(res, [200], 'queue_enter');
 }
 
@@ -220,8 +272,6 @@ function waitForAdmission(browserId) {
     queueTimeout.add(1);
     return null;
 }
-
-const SOLD_OUT = 'SOLD_OUT';
 
 // 반환값: slotId, 예약 가능한 시간대가 없으면 SOLD_OUT, 요청이 실패하면 null
 function pickSlot(token) {
@@ -248,12 +298,14 @@ function pickSlot(token) {
     return slots.length === 0 ? SOLD_OUT : choose(slots).slotId;
 }
 
+// 반환값: 예약 ID, 확정되지 않았음이 확실하면 null, 서버 커밋 여부를 알 수 없으면 UNKNOWN
 function confirmReservation(token, slotId) {
     const res = http.post(`${BASE_URL}/api/reservations`, JSON.stringify({ slotId }), {
         headers: { ...jsonHeaders(), 'X-Admission-Token': token },
         tags: { name: 'reservation_confirm' },
         responseCallback: OK_OR_CONFLICT,
     });
+    markSessionExpired(res);
     if (res.status === 409) {
         const code = errorCode(res);
         if (code === 'RESERVATION_409_1') {
@@ -265,17 +317,22 @@ function confirmReservation(token, slotId) {
         return null;
     }
     if (!expectStatus(res, [201], 'reservation_confirm')) {
-        return null;
+        // 연결 오류·타임아웃(status 0)이나 5xx는 서버가 이미 커밋했을 수 있다.
+        return res.status === 0 || res.status >= 500 ? UNKNOWN : null;
     }
-    return res.json('data.reservationId');
+    const reservationId = res.json('data.reservationId');
+    // 201인데 ID를 읽지 못하면 예약은 생겼지만 취소할 수 없으므로 결과 불명으로 처리한다.
+    return reservationId || UNKNOWN;
 }
 
+// 반환값: 취소 성공 여부. 실패하면 호출자가 예약 ID를 보존해 복구한다.
 function cancelReservation(reservationId) {
     const res = http.del(`${BASE_URL}/api/reservations/${reservationId}`, null, {
         headers: csrfHeader(),
         tags: { name: 'reservation_cancel' },
     });
-    expectStatus(res, [200], 'reservation_cancel');
+    markSessionExpired(res);
+    return expectStatus(res, [200], 'reservation_cancel');
 }
 
 function leaveQueue(browserId) {
