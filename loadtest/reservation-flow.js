@@ -145,7 +145,7 @@ function runFlow() {
     // 이전 반복에서 취소하지 못한 예약이 있으면 먼저 정리한다.
     // 정리하지 못하면 서버가 QUEUE_409_2를 반환하므로 새 대기열 진입을 하지 않는다.
     if (pendingCancelId !== null) {
-        if (!cancelReservation(pendingCancelId)) {
+        if (!cancelReservation(pendingCancelId, true)) {
             recordFlow(false);
             return;
         }
@@ -325,14 +325,32 @@ function confirmReservation(token, slotId) {
     return reservationId || UNKNOWN;
 }
 
-// 반환값: 취소 성공 여부. 실패하면 호출자가 예약 ID를 보존해 복구한다.
-function cancelReservation(reservationId) {
+// 반환값: 취소 성공 여부(이미 취소된 예약을 재시도에서 확인한 경우 포함).
+// 실패하면 호출자가 예약 ID를 보존해 복구한다.
+function cancelReservation(reservationId, isRetry = false) {
     const res = http.del(`${BASE_URL}/api/reservations/${reservationId}`, null, {
         headers: csrfHeader(),
         tags: { name: 'reservation_cancel' },
+        // 재시도에서 받는 409(RESERVATION_409_2)는 정상 복구라 http_req_failed에서 뺀다.
+        ...(isRetry ? { responseCallback: OK_OR_CONFLICT } : {}),
     });
     markSessionExpired(res);
-    return expectStatus(res, [200], 'reservation_cancel');
+
+    // 직전 취소가 서버에서는 성공했는데 응답만 유실된 경우: 이미 정리된 것으로 본다.
+    // 다른 409 코드는 아래 expectStatus에서 계속 실패로 처리한다.
+    if (isRetry && res.status === 409 && errorCode(res) === 'RESERVATION_409_2') {
+        return true;
+    }
+
+    const ok = expectStatus(res, [200], 'reservation_cancel');
+    if (!ok) {
+        // 마지막 반복에서 실패해도 운영자가 남은 예약을 찾아 정리할 수 있게 남긴다.
+        console.error(
+            `[VU ${__VU}] 예약 취소 실패: reservationId=${reservationId} account=${USER_PREFIX}${__VU} ` +
+            `status=${res.status} code=${errorCode(res) || 'none'}`,
+        );
+    }
+    return ok;
 }
 
 function leaveQueue(browserId) {
