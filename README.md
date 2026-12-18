@@ -27,7 +27,7 @@
 1. **접속 및 트래픽 방어**: 사용자가 접속하면 Route 53과 CloudFront를 통해 서비스를 제공하고, AWS WAF가 비정상적인 요청을 필터링합니다. CloudFront는 요청을 VPC Origin을 통해 Private ALB로 전달하고, ALB가 경로에 따라 Queue 서비스(`/api/queue`, `/api/queue/*`)와 Booking 서비스(그 외 `/api/*`)로 나눕니다.
 2. **대기열 등록**: ECS의 Queue 서비스가 대기 요청을 접수하고, ElastiCache(Valkey)에 순번과 대기 상태를 저장합니다.
 3. **입장 제어**: 같은 Queue 서비스 안의 Admission Worker(스케줄러)가 예약 서버의 처리 용량에 맞춰 대기 순서대로 입장 토큰을 발급합니다. Queue Task가 여러 개여도 입장 처리는 Valkey에서 원자적으로 실행되어 허용 인원을 넘지 않고 토큰도 중복 발급되지 않습니다.
-4. **예약 처리**: 입장 토큰을 가진 사용자만 Booking 서비스에 접근하며, RDS PostgreSQL 트랜잭션으로 중복 예약을 방지합니다. 로그인·회원가입 등 인증 API도 Booking 서비스가 처리합니다.
+4. **예약 처리**: Booking 서비스에서 예약 가능 날짜·시간대 조회(`GET /api/slots/dates`, `GET /api/slots`)와 예약 확정(`POST /api/reservations`)은 유효한 입장 토큰(`X-Admission-Token`)이 있는 사용자만 호출할 수 있으며, RDS PostgreSQL 트랜잭션으로 중복 예약을 방지합니다. 로그인·회원가입 등 인증 API와 내 예약 조회·취소는 입장 토큰 없이 로그인 세션으로 Booking 서비스가 처리합니다.
 5. **모니터링**: CloudWatch에서 대기열 및 예약 처리 상태와 서버 성능을 관찰합니다.
 6. **Phase 2 (MVP 제외)**: 예약 정보와 Outbox 이벤트를 함께 저장하고, SQS와 Lambda를 통해 예약 완료 이메일 알림을 별도로 처리합니다.
 

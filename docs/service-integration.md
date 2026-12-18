@@ -26,13 +26,13 @@ Valkey 키의 세부 규칙과 Lua 스크립트 동작은 [queue 도메인 협�
 | --- | --- | --- |
 | 로컬 | `local,queue` / `local,booking` | 역할 프로필 없이 `local`만 쓰면 통합 실행 |
 | 운영 Queue 서비스 | `prod,queue` | Queue API와 Admission Worker(스케줄러)를 **하나의 ECS 서비스**에서 운영 |
-| 운영 Booking 서비스 | `prod,booking` | 역할을 나누기 전에는 `prod`(통합)로 실행. `prod,booking`에서는 스케줄러가 꺼짐 |
+| 운영 Booking 서비스 | `prod,booking` | Queue 라우팅 전환 후 적용(그 전에는 통합 `prod`로 실행). `prod,booking`에서는 스케줄러가 꺼짐 |
 
 Worker를 별도 ECS 서비스로 분리하지 않으므로, Queue 태스크가 여러 개면 **각 태스크에서 스케줄러가 함께 실행됩니다.**
 입장 처리는 Valkey에서 원자적으로 실행되어 중복 입장과 정원 초과가 생기지 않습니다(8번 참고).
 
-최종 운영 구성(인프라 담당 확인, 2026-12-13)은 Queue와 Booking 서비스 모두 `desired_count=2`로 AZ A·C에 하나씩, 총 4개 태스크입니다.
-Queue는 `route_api=true`, `QUEUE_SCHEDULER_ENABLED=true`로 켜며, CORS 허용 Origin은 두 서비스에 같은 값을 적용합니다. 현재 Queue 서비스는 아직 생성되지 않은 상태입니다.
+최종 ECS 분리 배포가 완료되었습니다(인프라 담당 확인). Queue와 Booking 서비스 모두 `desired_count=2`로 AZ A·C에 하나씩, 총 4개 태스크가 정상 실행 중입니다.
+Queue는 `route_api=true`, `QUEUE_SCHEDULER_ENABLED=true`이고, 양쪽 자동 배포(CD)와 Target Health, 두 서비스에 같은 값으로 적용한 CORS 허용 Origin 설정도 확인되었습니다.
 
 ```mermaid
 flowchart LR
@@ -49,7 +49,7 @@ flowchart LR
 ## 2. API 라우팅
 
 ALB 경로 기반 라우팅(PR #50)은 대기열 경로(`/api/queue`, `/api/queue/*`)만 Queue로 보내고, 나머지는 기본 규칙으로 Booking에 보냅니다.
-Terraform에서는 `queue.route_api`가 `false`(기본값)이면 Queue로 가는 실제 라우팅이 꺼져 있으므로, 배포 후에는 이 값이 켜져 있는지 확인해야 합니다.
+Terraform의 `queue.route_api`는 기본값이 `false`이고, `true`일 때만 Queue로 라우팅됩니다. 운영에서는 최종 배포에서 `true`로 전환되어 있습니다.
 
 | 경로 | 메서드 | 라우팅 대상 | 비고 |
 | --- | --- | --- | --- |
@@ -187,15 +187,17 @@ Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 �
 
 ## 10. 운영(ECS) 전환 순서
 
-Queue 서비스는 먼저 등록만 해두고(`desired_count=0`, `route_api=false`) 아래 순서로 켭니다. 세부 절차와 Terraform 변수는 [`infra/ecs/README.md`](../infra/ecs/README.md)가 기준입니다.
+실제 운영 전환은 아래 순서로 진행했습니다. 세부 절차와 롤백, Terraform 변수는 [`infra/ecs/README.md`](../infra/ecs/README.md)(#62에서 갱신)가 기준입니다.
 
-1. Booking은 통합 `prod` 프로필로 유지하고, Queue 서비스를 등록합니다.
-2. 두 서비스의 자동 배포를 멈추고, Booking의 스케줄러를 끕니다.
-3. Queue 서비스를 기동하고 연결을 확인한 뒤 Queue의 Worker(`QUEUE_SCHEDULER_ENABLED=true`)를 켭니다.
-4. `route_api=true`로 `/api/queue` 경로를 Queue에 연결하고, 실제 라우팅을 확인한 뒤 Booking을 `prod,booking`으로 바꿉니다.
-5. 자동 배포 소유 태그와 배포 변수를 정리해 다시 켭니다.
+1. Booking·Queue 양쪽 CD를 중단하고 실행 중인 Job이 끝났는지 확인합니다. 기존 통합 `prod` Booking의 Worker는 계속 실행합니다.
+2. Queue Task 2개를 기동하고(Worker OFF: `prod,queue`, `QUEUE_SCHEDULER_ENABLED=false`, `route_api=false`) ECS 안정 상태, Target Health, DB·Valkey 연결을 확인합니다. 이때까지 Queue API는 Booking이 처리합니다.
+3. Booking Worker를 중단합니다. Booking은 통합 `prod`를 유지하면서 스케줄러만 끈 리비전을 적용하고, 이전 Worker Task가 모두 종료됐는지 확인합니다.
+4. Queue Worker를 활성화합니다(`QUEUE_SCHEDULER_ENABLED=true`). `route_api=false`인 채로 Worker와 Target Health를 확인합니다.
+5. ALB 라우팅을 전환합니다(`route_api=true`). `/api/queue`, `/api/queue/*`가 Queue로 갑니다.
+6. Booking에 전용 프로필(`prod,booking`)을 적용하고, 세션·CSRF·입장 토큰이 끊기지 않는지 확인합니다. 인증·회원 API는 Booking에 남습니다.
+7. 두 서비스가 안정되면 CD를 다시 켭니다.
 
-순서가 바뀌어 Booking과 Queue의 스케줄러가 동시에 도는 구간이 생겨도 입장 처리가 원자적이라 정원은 넘지 않지만, 인계 시점을 명확하게 하려고 위 순서를 따릅니다.
+Booking과 Queue는 전환 중에도 각각 Desired Count 2를 유지합니다. Worker는 3번에서 Booking이 멈춘 뒤 4번에서 Queue가 켜지므로 인계 구간에 한쪽에서만 돕니다. 여러 Queue 태스크에서 스케줄러가 함께 돌아도 입장 처리는 Valkey에서 원자적으로 실행됩니다.
 
 ## 11. 검증 현황
 
@@ -208,4 +210,5 @@ Queue 서비스는 먼저 등록만 해두고(`desired_count=0`, `route_api=fals
 | 대기열부터 예약 완료까지 (분리 실행: Booking에서 받은 세션·CSRF·토큰이 Queue와 오가는지) | k6 smoke, 부하 테스트 (`QUEUE_URL` 지정) | 완료 (로컬) |
 | 다중 Queue 인스턴스에서 중복 입장 | Queue 프로세스 2개 + 부하 테스트, 입장 인원 감시 | 완료 (로컬) |
 | 태스크 종료·재시작 | 부하 중 Queue 1개, Booking을 각각 종료 후 재시작 | 완료 (로컬) |
-| 위 항목들을 AWS(ECS)에서 | 배포 후 같은 시나리오 | 예정 (Queue 서비스 미생성. 최종 분리 배포가 끝나고 인프라 담당이 공유하면 진행하며, 측정 시간대와 요청량은 팀과 조율) |
+| 최종 ECS 분리 배포 | 인프라 담당 확인: Queue·Booking 각 2태스크(AZ A·C), `route_api=true`, 양쪽 CD, Target Health, 공통 CORS | 완료 (운영) |
+| 위 항목들을 AWS(ECS)에서 | 배포 후 같은 시나리오 | 예정 (최종 분리 배포 완료. 측정 시간대와 요청량은 팀과 조율한 뒤 진행) |
