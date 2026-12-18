@@ -15,6 +15,7 @@
 6. 정리: 확정한 예약은 바로 취소하고(`CLEANUP=true`), 예약하지 못하면 대기열을 취소해 입장 자리를 반납
 
 1인 1예약 정책 때문에 예약을 취소하지 않으면 같은 계정이 다시 예약할 수 없습니다. 그래서 기본값은 예약 직후 취소입니다.
+예약 취소에 실패하면 그 예약 ID를 기억해 두었다가 다음 반복에서 대기열에 진입하기 전에 다시 취소합니다. 복구되기 전에는 새로 진입하지 않습니다.
 
 ## 준비
 
@@ -92,7 +93,7 @@ ALB 환경에서는 경로 기반 라우팅이 요청을 나눠 주므로 `BASE_
 | `VUS` | `50` | 동시 사용자 수 (`load`) |
 | `RAMP_UP` / `DURATION` / `RAMP_DOWN` | `1m` / `5m` / `30s` | 증가·유지·감소 시간 (`load`) |
 | `LABEL` | `run` | 결과 파일 이름 앞부분 (`before`, `after` 등) |
-| `USER_PREFIX` | `lt_user_` | 테스트 계정 아이디 접두사. 아이디는 `접두사 + VU 번호` |
+| `USER_PREFIX` | `lt_user_` | 테스트 계정 아이디 접두사. 아이디는 `접두사 + VU 번호`. **실행마다 다르게 지정하면 그 실행의 계정만 정리할 수 있음** |
 | `LOADTEST_PASSWORD` | 스크립트 기본값 | 테스트 계정 비밀번호. 공유 환경에서는 반드시 지정 |
 | `POLL_INTERVAL` | `1` | 대기열 상태 조회 간격(초) |
 | `QUEUE_TIMEOUT` | `600` | 입장까지 기다리는 최대 시간(초) |
@@ -115,6 +116,7 @@ k6 기본 지표(`http_req_duration`, `http_req_failed`, `iterations` 등)에 �
 | `sold_out` | 시간대 마감 또는 예약 가능한 시간대 없음 (정상 경쟁) |
 | `queue_timeout` | `QUEUE_TIMEOUT` 안에 입장하지 못한 횟수 |
 | `unexpected_response` | 예상하지 못한 상태 코드. `name`, `status`, `code` 태그로 원인 확인 |
+| `confirm_unknown` | 예약 확정 결과를 알 수 없는 횟수(응답 유실·5xx). 서버에 예약이 남았을 수 있어 발생하면 실행을 중단함 |
 
 `409`(중복 가입, 시간대 마감)는 시나리오상 정상 응답이라 `http_req_failed`에서 제외합니다.
 스크립트의 thresholds는 참고용 기준이며, 넘으면 k6가 0이 아닌 종료 코드를 반환합니다.
@@ -131,6 +133,7 @@ k6 run --http-debug -e PROFILE=smoke -e ITERATIONS=2 loadtest/reservation-flow.j
 
 - k6는 기본적으로 반복마다 쿠키를 지웁니다. 이 스크립트는 로그인 세션을 유지하려고 `noCookiesReset: true`를 씁니다.
   이 옵션이 빠지면 2번째 반복부터 세션 쿠키 없이 요청해 `403 COMMON_403`(CSRF 검증 실패)이 납니다.
+- 세션이 만료되어 CSRF 검사에서 `403 COMMON_403`이 나면 스크립트가 다음 반복에서 다시 로그인합니다.
 
 ## 분리 전후 비교
 
@@ -204,11 +207,56 @@ Booking 재시작 테스트는 `flow_success`가 91.8%라 임계값(95%)을 넘�
 
 - **운영 환경에서 실행하기 전에 팀과 시간대·요청량을 합의합니다.** 운영 RDS와 Valkey에 부하가 걸리고 테스트 계정과 예약 행이 남습니다.
 - CloudFront나 WAF에 요청 제한이 있으면 측정 결과가 왜곡될 수 있습니다.
-- 테스트가 끝나면 테스트 계정을 정리합니다. 취소된 예약 행이 남아 있어 회원 탈퇴 API로는 지울 수 없습니다.
+- **테스트 계정은 실행 단위로 구분하고, 예약 취소로 상태를 정리한 뒤 DB 데이터를 삭제합니다.**
+  SQL로 `reservation`을 먼저 지우면 예약 취소 로직이 실행되지 않습니다. 그러면 정원이 차서 마감된 슬롯의 `is_available`이 복구되지 않고,
+  취소 이벤트로 지워지는 Valkey의 예약 완료 표시(`asbg:queue:{q}:reserved:<memberId>`)도 남을 수 있습니다.
+  아래 예시의 `lt_run1_`은 실행마다 정하는 `USER_PREFIX`입니다. 실행 때 쓴 값으로 바꿔 사용합니다.
 
-```sql
-BEGIN;
-DELETE FROM reservation WHERE member_id IN (SELECT member_id FROM member WHERE username LIKE 'lt\_user\_%');
-DELETE FROM member WHERE username LIKE 'lt\_user\_%';
-COMMIT;
-```
+  1. **실행마다 `USER_PREFIX`를 다르게 지정합니다.** 이번 실행의 계정만 정리할 수 있습니다. (예: `-e USER_PREFIX=lt_run1_`)
+  2. **테스트 종료 후 취소되지 않은 예약(`CONFIRMED`)을 확인합니다.** 정상 종료하면 `CLEANUP=true`가 예약을 바로 취소합니다.
+     중간에 중단했거나 `confirm_unknown`이 발생했다면 아래 조회에서 남은 예약이 나옵니다.
+
+     ```sql
+     SELECT r.reservation_id, m.username, r.slot_id, r.reservation_number
+     FROM reservation r
+     JOIN member m ON m.member_id = r.member_id
+     WHERE m.username LIKE 'lt\_run1\_%'
+       AND r.status = 'CONFIRMED';
+     ```
+
+  3. **남은 예약은 해당 계정으로 로그인해 `DELETE /api/reservations/{reservationId}`로 취소합니다.** 이 API가 슬롯 복구와 취소 이벤트(Valkey 예약 완료 표시 삭제)를 처리합니다.
+     취소는 슬롯 시작 전에만 가능합니다(`CANCEL_NOT_ALLOWED`). 시작이 지난 슬롯의 예약은 API로 취소할 수 없으니, 테스트는 미래 슬롯으로 진행하고 시작 전에 정리합니다.
+  4. **정리가 끝났는지 확인합니다.** (5번 삭제 전에 합니다.)
+
+    - 슬롯: 마감 표시(`is_available = false`)인데 확정 예약 수가 정원보다 적은 슬롯이 없어야 합니다. 0건이면 정상입니다.
+      직접 닫아 둔 슬롯이 있다면 결과에 함께 나오므로, 테스트용 슬롯 기간(`start_at`)으로 범위를 좁혀 봅니다.
+
+      ```sql
+      SELECT s.slot_id, s.capacity,
+             count(r.reservation_id) FILTER (WHERE r.status = 'CONFIRMED') AS confirmed
+      FROM reservation_slot s
+      LEFT JOIN reservation r ON r.slot_id = s.slot_id
+      WHERE s.is_available = false
+      GROUP BY s.slot_id, s.capacity
+      HAVING count(r.reservation_id) FILTER (WHERE r.status = 'CONFIRMED') < s.capacity;
+      ```
+
+    - Valkey: 테스트 계정의 예약 완료 표시 키가 남아 있지 않아야 합니다. 결과가 `0`만 나오면 정상입니다.
+      원격 Valkey라면 `valkey-cli`에 엔드포인트(`-h`, TLS면 `--tls`)를 붙이고, 로컬 Docker라면 `docker compose exec -T valkey valkey-cli ...`로 실행합니다.
+
+      ```sh
+      psql -t -A -c "SELECT member_id FROM member WHERE username LIKE 'lt\_run1\_%'" \
+        | while read id; do valkey-cli EXISTS "asbg:queue:{q}:reserved:$id"; done | sort | uniq -c
+      ```
+
+      `1`이 나온 계정은 `valkey-cli DEL "asbg:queue:{q}:reserved:<memberId>"`로 지웁니다.
+      취소 후 표시 해제가 실패하면 서버 로그에 `예약 취소 후 예약 완료 표시 해제에 실패했습니다`가 남으므로 함께 확인합니다.
+
+  5. **확인 후에만 테스트 데이터를 삭제합니다.** 취소된 예약 행이 남아 있어 회원 탈퇴 API로는 계정을 지울 수 없으므로 이 단계만 SQL로 합니다.
+
+     ```sql
+     BEGIN;
+     DELETE FROM reservation WHERE member_id IN (SELECT member_id FROM member WHERE username LIKE 'lt\_run1\_%');
+     DELETE FROM member WHERE username LIKE 'lt\_run1\_%';
+     COMMIT;
+     ```
