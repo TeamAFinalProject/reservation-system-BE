@@ -29,7 +29,7 @@ Valkey 키의 세부 규칙과 Lua 스크립트 동작은 [queue 도메인 협�
 | 운영 Booking 서비스 | `prod,booking` | Queue 라우팅 전환 후 적용(그 전에는 통합 `prod`로 실행). `prod,booking`에서는 스케줄러가 꺼짐 |
 
 Worker를 별도 ECS 서비스로 분리하지 않으므로, Queue 태스크가 여러 개면 **각 태스크에서 스케줄러가 함께 실행됩니다.**
-입장 처리는 Valkey에서 원자적으로 실행되어 중복 입장과 정원 초과가 생기지 않습니다(8번 참고).
+입장 처리는 Valkey에서 원자적으로 실행되어 중복 입장이 생기지 않고, 모든 태스크가 같은 정원 설정을 쓰면 정원 초과도 생기지 않습니다(7번, 8번 참고).
 
 최종 ECS 분리 배포가 완료되었습니다(인프라 담당 확인). Queue와 Booking 서비스 모두 `desired_count=2`로 AZ A·C에 하나씩, 총 4개 태스크가 정상 실행 중입니다.
 Queue는 `route_api=true`, `QUEUE_SCHEDULER_ENABLED=true`이고, 양쪽 자동 배포(CD)와 Target Health, 두 서비스에 같은 값으로 적용한 CORS 허용 Origin 설정도 확인되었습니다.
@@ -72,7 +72,7 @@ Queue 역할에는 슬롯·예약 API가 없고, Booking 역할에는 대기열 
 | --- | --- | --- | --- | --- |
 | `ASBG_SESSION` | 쿠키 | Booking (로그인) | 두 서비스 전부 | Spring Session 세션 ID. 로그인 정보(인증 결과)가 세션에 담겨 Valkey에 저장되므로, Queue는 DB 조회 없이도 같은 로그인으로 인식 |
 | `X-CSRF-TOKEN` | 헤더 | Booking (`GET /api/auth/csrf`) | 두 서비스의 쓰기 요청 (`POST`, `DELETE`) | 세션에 저장되므로 Booking에서 받은 토큰을 Queue에서도 그대로 사용. **로그인 직후 다시 받아야 함** |
-| `X-Browser-Id` | 헤더 | 클라이언트 (탭마다 UUID, sessionStorage) | Queue | 대기 기록을 탭 단위로 묶음. 다른 탭이면 `QUEUE_409_3` |
+| `X-Browser-Id` | 헤더 | 클라이언트 (탭마다 UUID, sessionStorage) | Queue | 대기 기록을 탭 단위로 묶음. 상태 조회(`GET /api/queue`)·취소(`DELETE /api/queue`)가 다른 탭의 값이면 `QUEUE_409_3`. 같은 세션의 다른 탭에서 **진입(`POST /api/queue`)** 하면 충돌 응답 없이 기존 순번과 입장 토큰을 회수하고 새 탭을 맨 뒤에 등록하며 `browserId`를 덮어씀. 이후 이전 탭의 조회·취소는 `QUEUE_409_3`. 순번을 잃을 수 있으므로 **진입 요청은 자동으로 재시도하지 않음** |
 | `X-Admission-Token` | 헤더 | Queue (`GET /api/queue` 응답의 `admissionToken`) | Booking (슬롯 조회, 예약 확정) | **두 서비스를 잇는 핵심 값.** 발급은 Queue, 검증은 Booking |
 
 ## 4. 전체 흐름
@@ -157,14 +157,34 @@ Queue 서비스(ECS)에만 따로 필요한 값은 아래와 같습니다.
 | `QUEUE_SCHEDULER_ENABLED` | 최초 `false`, 인계 후 `true` | 처음에는 끈 채로 기동과 연결을 확인하고, Booking의 Worker를 멈춘 뒤 켬 |
 | Valkey 접속 설정 | Booking 태스크와 같은 값 | 다르면 세션과 대기열을 공유하지 못함 |
 
-입장 관련 설정(`QUEUE_ADMISSION_CAPACITY`, `QUEUE_ADMISSION_TTL`, `QUEUE_ADMISSION_GRACE`, `QUEUE_ADMIT_INTERVAL`)과 하트비트 설정은 스케줄러가 도는 **Queue 쪽 값만 적용**됩니다.
-Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 쓰지 않습니다.
+입장 관련 설정(`QUEUE_ADMISSION_CAPACITY`, `QUEUE_ADMISSION_TTL`, `QUEUE_ADMISSION_GRACE`, `QUEUE_ADMIT_INTERVAL`)과 하트비트 설정의 **실행 동작은 스케줄러가 도는 Queue 쪽 값만 적용**됩니다.
+Booking도 기동 시 이 값을 검증하므로 잘못된 값이면 기동에 실패합니다. 다만 Booking은 토큰에 기록된 만료 시각으로 만료를 판정하므로, 두 서비스에 값을 같게 맞출 필요는 없습니다.
+
+### 입장 정원(`QUEUE_ADMISSION_CAPACITY`)을 바꾸는 배포
+
+정원 보장은 **모든 Queue 태스크가 같은 `QUEUE_ADMISSION_CAPACITY`를 쓸 때만** 성립합니다.
+각 태스크의 스케줄러가 자기 설정값을 `admit.lua`에 넘기고, `admit.lua`는 `정원 - 현재 입장 인원(admitted)`으로 빈 자리를 계산하기 때문입니다.
+따라서 정원을 바꾸는 롤링 배포 중에는 이전 태스크가 이전 정원까지 입장시킬 수 있습니다. 예를 들어 50에서 10으로 낮추면 이전 태스크는 입장 인원이 50이 될 때까지 입장시킵니다.
+새 태스크는 입장 인원이 이미 새 정원을 넘으면 입장을 시키지 않습니다.
+
+새 정원은 이전 태스크를 종료하는 것만으로 완전히 적용되지 않습니다.
+이전 태스크가 멈춘 뒤에도 입장 인원이 새 정원 이하로 줄어야 하고, 입장자는 토큰 만료 시각이 지나야 `admitted`에서 제거됩니다.
+이 시간은 토큰 유효 시간(`QUEUE_ADMISSION_TTL`, 기준 5분)만큼 걸릴 수 있습니다. 기존 입장자는 정원을 낮춰도 제거되지 않습니다.
+
+정원을 바꾸는 배포 순서는 아래와 같습니다.
+
+1. 변경 전에 `admitted` 인원을 확인합니다.
+   ```sh
+   valkey-cli ZCARD "asbg:queue:{q}:admitted"
+   ```
+2. 새 정원으로 Queue 서비스를 배포하고, 이전 태스크가 모두 종료됐는지 확인합니다.
+3. `admitted` 인원이 새 정원 이하가 될 때까지 기다린 뒤(최대 토큰 유효 시간) 새 정원이 적용됐는지 다시 확인합니다.
 
 ## 8. 다중 인스턴스 동작
 
 | 상황 | 동작 | 근거 |
 | --- | --- | --- |
-| Queue 태스크 여러 개가 동시에 입장 처리 | 정원을 넘지 않고, 한 회원에게 토큰이 하나만 발급됨 | `admit.lua`가 Valkey 안에서 원자적으로 실행. `QueueAdmissionIntegrationTest`의 동시 실행 테스트 |
+| Queue 태스크 여러 개가 동시에 입장 처리 (모든 태스크가 같은 `QUEUE_ADMISSION_CAPACITY`일 때) | 정원을 넘지 않고, 한 회원에게 토큰이 하나만 발급됨 | `admit.lua`가 Valkey 안에서 원자적으로 실행. `QueueAdmissionIntegrationTest`의 동시 실행 테스트. 정원을 바꾸는 배포는 7번 참고 |
 | 진입·상태 조회가 서로 다른 Queue 태스크로 감 | 문제 없음 | 상태가 모두 Valkey에 있고 태스크는 상태를 들고 있지 않음 |
 | Booking 태스크 여러 개가 같은 시간대에 동시 예약 | 정원을 넘지 않음 | 예약 확정 시 슬롯 행을 잠금. `ReservationPostgresConcurrencyTest` |
 | 태스크가 종료되거나 재시작됨 | 꺼져 있는 동안 그 서비스로 가는 요청만 실패하고, 다시 켜지면 재로그인 없이 이어짐 | 세션·대기열·토큰이 모두 Valkey에 있음. 로컬 재시작 검증 (`loadtest/README.md`의 다중 Queue·재시작 검증) |
@@ -180,7 +200,7 @@ Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 �
 | `MEMBER_409_2` | 409 | Booking | 로그인 처리 중 충돌 |
 | `QUEUE_404_1` | 404 | Queue | 대기 기록 없음 |
 | `QUEUE_409_2` | 409 | Queue (진입), Booking (확정) | 이미 예약 완료. Queue는 Valkey의 예약 완료 표시로, Booking은 DB의 확정 예약으로 판단 |
-| `QUEUE_409_3` | 409 | Queue | 다른 탭에서 대기 중 |
+| `QUEUE_409_3` | 409 | Queue (상태 조회, 취소) | 다른 탭에서 대기 중. 진입(`POST`)은 이 오류 없이 기존 기록을 회수하고 새 탭으로 교체함 |
 | `QUEUE_403_1` | 403 | Booking | 입장 토큰 없음, 형식 오류, 다른 회원의 토큰 |
 | `QUEUE_403_2` | 403 | Queue (상태 조회), Booking (토큰 검증) | 입장 토큰 만료. 대기열에 다시 진입해야 함 |
 | `RESERVATION_409_1` | 409 | Booking | 시간대 마감 |
@@ -197,7 +217,8 @@ Booking은 토큰에 기록된 만료 시각을 읽기만 하므로 이 값을 �
 6. Booking에 전용 프로필(`prod,booking`)을 적용하고, 세션·CSRF·입장 토큰이 끊기지 않는지 확인합니다. 인증·회원 API는 Booking에 남습니다.
 7. 두 서비스가 안정되면 CD를 다시 켭니다.
 
-Booking과 Queue는 전환 중에도 각각 Desired Count 2를 유지합니다. Worker는 3번에서 Booking이 멈춘 뒤 4번에서 Queue가 켜지므로 인계 구간에 한쪽에서만 돕니다. 여러 Queue 태스크에서 스케줄러가 함께 돌아도 입장 처리는 Valkey에서 원자적으로 실행됩니다.
+Booking과 Queue는 전환 중에도 각각 Desired Count 2를 유지합니다. Worker는 3번에서 Booking이 멈춘 뒤 4번에서 Queue가 켜지므로 인계 구간에 한쪽에서만 돕니다. 여러 Queue 태스크에서 스케줄러가 함께 돌아도 입장 처리는 Valkey에서 원자적으로 실행되며, 모든 태스크가 같은 정원 설정을 쓰면 정원도 넘지 않습니다.
+이후 입장 정원을 바꾸는 배포는 7번의 "입장 정원을 바꾸는 배포"를 따릅니다.
 
 ## 11. 검증 현황
 
