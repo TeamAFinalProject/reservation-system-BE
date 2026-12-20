@@ -126,6 +126,7 @@ export const options = {
     thresholds: prepare ? { accounts_ready: ['count==' + VUS], checks: ['rate==1'] } : {
         ...(burst ? {
             entry_attempts: ['count==' + VUS],
+            entry_lag_ms: ['p(95)<=5000'],
             checks: ['rate==1'],
             'http_req_duration{phase:queue_flow}': ['max>=0'],
             'http_req_failed{phase:queue_flow}': ['rate<0.01'],
@@ -154,7 +155,7 @@ const OK_OR_CONFLICT = http.expectedStatuses({ min: 200, max: 299 }, 409);
 // VU별 상태 (k6는 VU마다 모듈을 따로 실행하므로 전역 변수가 VU 단위로 유지됨)
 // ---------------------------------------------------------------------------
 
-let loggedIn = false;
+let sessionCreated = false;
 let csrf = null; // { headerName, token }
 let loggedFailures = 0;
 let flowRecorded = false; // 현재 반복의 flow_success를 이미 기록했는지
@@ -199,16 +200,29 @@ export default function () {
         if (!flowRecorded) {
             recordFlow(false);
         }
-        if (burst && loggedIn) {
+        if (burst && sessionCreated) {
             exec.vu.metrics.tags.phase = 'cleanup';
-            if (pendingCancelId !== null) cancelReservation(pendingCancelId, true);
-            const res = http.post(BASE_URL + '/api/auth/logout', null, {
-                headers: csrfHeader(), tags: { name: 'auth_logout' },
-            });
-            expectStatus(res, [204], 'auth_logout');
+            // 로그인 직후 토큰 조회만 실패해도 서버에는 인증 세션이 남는다.
+            try {
+                if (!csrf) refreshCsrf();
+                if (pendingCancelId !== null) cancelReservation(pendingCancelId, true);
+            } finally {
+                logout();
+            }
         }
         if (!burst) sleep(THINK_TIME);
     }
+}
+
+function logout() {
+    if (!csrf) {
+        console.error(`[VU ${__VU}] CSRF 토큰 복구 실패로 로그아웃 불가: ${usernameForVu()}`);
+        return;
+    }
+    const res = http.post(BASE_URL + '/api/auth/logout', null, {
+        headers: csrfHeader(), tags: { name: 'auth_logout' },
+    });
+    expectStatus(res, [204], 'auth_logout');
 }
 
 function recordFlow(ok) {
@@ -217,8 +231,10 @@ function recordFlow(ok) {
 }
 
 function runFlow() {
-    if (!loggedIn) {
+    if (!sessionCreated) {
         login();
+    } else if (!csrf) {
+        refreshCsrf();
     }
 
     // 이전 반복에서 취소하지 못한 예약이 있으면 먼저 정리한다.
@@ -307,7 +323,8 @@ function usernameForVu() {
 }
 
 function login() {
-    const body = JSON.stringify({ username: usernameForVu(), password: PASSWORD });
+    const username = usernameForVu();
+    const body = JSON.stringify({ username, password: PASSWORD });
     if (!burst) signupMember(body);
 
     refreshCsrf();
@@ -318,8 +335,9 @@ function login() {
     if (!expectStatus(res, [200], 'auth_login')) {
         fail(`로그인 실패: ${username} → ${res.status} ${errorCode(res)}`);
     }
-    refreshCsrf(); // 로그인하면 세션이 바뀌므로 CSRF 토큰을 다시 받아야 한다.
-    loggedIn = true;
+    sessionCreated = true;
+    csrf = null; // 인증 전 토큰은 새 세션에서 재사용하지 않는다.
+    refreshCsrf();
 }
 
 // 세션 만료·교체(401) 또는 그로 인한 CSRF 토큰 불일치(403 COMMON_403)면 다음 반복에서 다시 로그인한다.
@@ -327,7 +345,8 @@ function login() {
 // 재로그인하면 login()이 CSRF 토큰도 새로 받는다.
 function markSessionExpired(res) {
     if (res.status === 401 || (res.status === 403 && errorCode(res) === 'COMMON_403')) {
-        loggedIn = false;
+        csrf = null;
+        if (res.status === 401 || !burst) sessionCreated = false;
     }
 }
 
@@ -454,7 +473,9 @@ function refreshCsrf() {
     if (!expectStatus(res, [200], 'auth_csrf')) {
         fail(`CSRF 토큰 조회 실패: ${res.status}`);
     }
-    csrf = res.json('data');
+    const token = res.json('data');
+    if (!token?.headerName || !token.token) fail('CSRF 응답에 헤더 이름 또는 토큰이 없습니다.');
+    csrf = token;
 }
 
 // ---------------------------------------------------------------------------

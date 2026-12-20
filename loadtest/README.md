@@ -157,7 +157,7 @@ k6 run -e BASE_URL="${BASE_URL:?}" -e PROFILE=burst -e VUS="${N:?}" \
 | 확인할 내용 | 지표와 해석 |
 | --- | --- |
 | 목표 인원이 진입을 시도했는가 | `entry_attempts`가 N과 일치하는지 확인합니다. 실제 진입 응답은 `queue_enter 200` 체크로 확인합니다. |
-| 진입 요청이 얼마나 모였는가 | `entry_lag_ms`의 P95와 최댓값은 목표 시각부터 각 VU가 요청을 시작하기 직전까지의 지연입니다. 서버 도착 시각과는 차이가 있습니다. |
+| 진입 요청이 얼마나 모였는가 | `burst`는 목표 시각부터 각 VU의 진입 시도 직전까지 지연의 95백분위가 5초 이하여야 통과합니다(`entry_lag_ms`의 `p(95)<=5000`). 서버 도착 시각은 별도로 측정해야 합니다. |
 | 로그인 이후 HTTP 성능 | `http_req_duration{phase:queue_flow}`, `http_req_failed{phase:queue_flow}`를 확인합니다. 전체 HTTP 통계에는 로그인과 로그아웃도 포함됩니다. |
 | 대기와 예약 결과 | `queue_wait_ms`, `queue_timeout`, `flow_success`를 확인합니다. `flow_duration_ms`에는 체류 시간도 포함됩니다. |
 | 정리 여부 | `reservation_confirm 201`과 `reservation_cancel 200` 성공 건수, `auth_logout 204` 체크를 확인합니다. |
