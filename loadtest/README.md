@@ -5,7 +5,15 @@
 
 ## 시나리오
 
-각 가상 사용자(VU)는 자기 계정 하나로 아래 흐름을 반복합니다.
+| 프로필 | 동작 |
+| --- | --- |
+| `smoke` | 한 계정으로 예약 흐름을 기본 1회 확인 |
+| `load` | 가상 사용자(VU)를 점진적으로 늘리며 예약 흐름 반복 |
+| `prepare` | 동시 진입에 사용할 계정 준비 |
+| `burst` | 미리 로그인한 VU가 같은 시각에 대기열 진입을 시도하고 각자 1회 예약 |
+
+동시 진입 테스트는 [prepare와 burst 실행 방법](#동시-진입-테스트)부터 확인합니다.
+아래는 `smoke`와 `load`의 사용자 흐름입니다.
 
 1. 회원가입(최초 1회, 이미 있으면 건너뜀) → CSRF 토큰 조회 → 로그인
 2. `POST /api/queue` 대기열 진입 (반복마다 새 `X-Browser-Id`)
@@ -83,20 +91,97 @@ IntelliJ에서 실행한다면 실행 설정의 Active profiles에 `local,queue`
 세션 쿠키는 포트와 관계없이 `localhost`에 저장되므로 두 프로세스가 같은 로그인 세션을 씁니다.
 ALB 환경에서는 경로 기반 라우팅이 요청을 나눠 주므로 `BASE_URL` 하나만 지정합니다.
 
+## 동시 진입 테스트
+
+저장소 루트에서 Git Bash로 아래 세 단계를 순서대로 실행합니다.
+예시는 AWS에 실제 계정과 예약 이력을 생성하므로 팀과 테스트 시간 및 대상 주소를 확인합니다.
+기존 슬롯 중 예약 가능한 미래 시간대가 있으면 그대로 사용합니다. 같은 계정으로 다른 테스트를 동시에 실행하지 마세요.
+
+### 1. 대상과 인원 설정
+
+첫 실행은 `N=5`로 두 모드를 끝까지 확인합니다. 이후 같은 터미널에서 `N=1000`, `N=5000`으로 차례로 변경하고 각 단계마다 2~3단계를 실행합니다.
+아래 예시는 기존 Smoke·Load 테스트와 같은 스크립트 기본 비밀번호를 사용하므로 별도 입력이 필요 없습니다.
+이전에 다른 비밀번호로 계정을 만들었다면 아래 설정 후 두 모드에 동일한 `LOADTEST_PASSWORD`를 지정합니다.
+
+```bash
+k6 version
+BASE_URL=https://d1bocbc1l12vyx.cloudfront.net
+N=5
+unset USER_PREFIX QUEUE_URL LOADTEST_PASSWORD
+```
+
+기본 계정 순서는 아래와 같습니다. 별도 계정만 쓰려면 2단계 전에 `export USER_PREFIX=lt_team_burst_`를 실행합니다.
+두 단계에서 주소, 인원, 접두사, 비밀번호를 동일하게 유지합니다.
+
+| 사용자 번호 | 계정 |
+| --- | --- |
+| 1~200 | `lt_aws_load200_01_1` ~ `lt_aws_load200_01_200` |
+| 201~300 | `lt_aws_load100_01_1` ~ `lt_aws_load100_01_100` |
+| 301~350 | `lt_aws_load50_01_1` ~ `lt_aws_load50_01_50` |
+| 351 | `lt_aws_smoke01_1` |
+| 352~5,000 | `lt_aws_burst_1` ~ `lt_aws_burst_4649` |
+
+### 2. prepare — 계정 준비
+
+최대 4개 VU가 총 `N`개 아이디로 가입을 요청합니다. 신규 가입(201)과 기존 아이디(409, `MEMBER_409_1`)를 모두 준비 완료로 집계합니다.
+기존 비밀번호 검증과 로그인은 3단계에서 진행합니다. 이 단계에서는 대기열에 진입하지 않습니다.
+
+```bash
+k6 run -e BASE_URL="${BASE_URL:?}" -e PROFILE=prepare -e VUS="${N:?}" \
+  -e LABEL="aws-${N}" loadtest/reservation-flow.js
+```
+
+**`accounts_ready`가 N과 같고 `checks`가 100%인지 확인한 뒤** 다음 단계로 넘어갑니다.
+중간에 멈췄다면 같은 설정으로 다시 실행할 수 있습니다. 이미 계정을 모두 준비했다면 이후 같은 인원으로 재실행할 때는 3단계만 실행해도 됩니다.
+
+### 3. burst — 사전 로그인 후 동시 진입
+
+```bash
+k6 run -e BASE_URL="${BASE_URL:?}" -e PROFILE=burst -e VUS="${N:?}" \
+  -e LOGIN_RATE=5 -e LOGIN_BUFFER=30 \
+  -e POLL_INTERVAL=3 -e QUEUE_TIMEOUT=2400 \
+  -e STAY_MIN=5 -e STAY_MAX=15 -e CLEANUP=true \
+  -e LABEL="aws-${N}" loadtest/reservation-flow.js
+```
+
+1. VU마다 별도 계정으로 로그인하고 세션과 CSRF 토큰을 유지합니다. 기본적으로 초당 5명씩 로그인을 시작합니다.
+2. 공통 진입 시각은 시나리오 시작 후 `ceil(VUS / LOGIN_RATE) + LOGIN_BUFFER`초입니다.
+   **5,000명 기준 17분 10초 후** 대기열 요청을 시작합니다. 이때까지 로그인을 마치지 못한 VU는 실패로 기록하고 진입을 건너뜁니다.
+3. 입장까지 3초마다 상태를 조회합니다. 입장 후 예약 가능한 시간대를 선택하고 5~15초간 무작위로 체류합니다.
+4. 예약을 한 번 확정하고 바로 취소한 뒤 로그아웃합니다. 계정과 예약 이력은 남습니다.
+
+### 결과 확인 및 재실행
+
+콘솔과 `loadtest/results/aws-<N>-burst-<시각>.json`에서 아래 항목을 확인합니다.
+
+| 확인할 내용 | 지표와 해석 |
+| --- | --- |
+| 목표 인원이 진입을 시도했는가 | `entry_attempts`가 N과 일치하는지 확인합니다. 실제 진입 응답은 `queue_enter 200` 체크로 확인합니다. |
+| 진입 요청이 얼마나 모였는가 | `burst`는 목표 시각부터 각 VU의 진입 시도 직전까지 지연의 95백분위가 5초 이하여야 통과합니다(`entry_lag_ms`의 `p(95)<=5000`). 서버 도착 시각은 별도로 측정해야 합니다. |
+| 로그인 이후 HTTP 성능 | `http_req_duration{phase:queue_flow}`, `http_req_failed{phase:queue_flow}`를 확인합니다. 전체 HTTP 통계에는 로그인과 로그아웃도 포함됩니다. |
+| 대기와 예약 결과 | `queue_wait_ms`, `queue_timeout`, `flow_success`를 확인합니다. `flow_duration_ms`에는 체류 시간도 포함됩니다. |
+| 정리 여부 | `reservation_confirm 201`과 `reservation_cancel 200` 성공 건수, `auth_logout 204` 체크를 확인합니다. |
+
+- 로그인 준비 시간은 30분 미만이어야 합니다. 준비가 늦으면 `LOGIN_BUFFER`를 늘리고, 로그인 요청이 몰리면 `LOGIN_RATE`를 낮춘 뒤 전체 준비 시간을 다시 계산합니다.
+- 강제 종료나 취소 실패 후에는 남은 확정 예약과 활성 세션을 확인합니다. 기본 계정을 재사용했다면 아래 정리 SQL의 단일 접두사 조건을 위 계정 범위에 맞춰 조회하고, 공유 계정은 삭제하지 않습니다.
+- 인원을 늘리기 전에 k6 실행 PC의 CPU·메모리 여유와 `entry_lag_ms`를 확인합니다. 진입 시도가 목표보다 적거나 요청 시작이 크게 분산되면 원인을 확인한 뒤 다시 측정합니다.
+
 ## 환경변수
 
 | 변수 | 기본값 | 설명 |
 | --- | --- | --- |
 | `BASE_URL` | `http://localhost:8080` | 인증·슬롯·예약 API 주소 |
 | `QUEUE_URL` | `BASE_URL` | 대기열 API 주소 (로컬 분리 실행에서만 지정) |
-| `PROFILE` | `smoke` | `smoke`: 1명 1회 / `load`: `VUS`까지 늘린 뒤 유지 |
-| `VUS` | `50` | 동시 사용자 수 (`load`) |
+| `PROFILE` | `smoke` | `smoke`, `load`, `prepare`, `burst` |
+| `VUS` | `50` | 준비할 계정 수(`prepare`) 또는 목표 동시 사용자 수(`load`, `burst`) |
+| `LOGIN_RATE` / `LOGIN_BUFFER` | `5` / `30` | 초당 로그인 시작 수 / 로그인 완료 여유 시간(초, `burst`) |
+| `STAY_MIN` / `STAY_MAX` | `5` / `15` | 시간대 선택 후 예약 확정 전 최소·최대 체류 시간(초, `burst`) |
 | `RAMP_UP` / `DURATION` / `RAMP_DOWN` | `1m` / `5m` / `30s` | 증가·유지·감소 시간 (`load`) |
 | `LABEL` | `run` | 결과 파일 이름 앞부분 (`before`, `after` 등) |
-| `USER_PREFIX` | `lt_user_` | 테스트 계정 아이디 접두사. 아이디는 `접두사 + VU 번호`. **실행마다 다르게 지정하면 그 실행의 계정만 정리할 수 있음** |
-| `LOADTEST_PASSWORD` | 스크립트 기본값 | 테스트 계정 비밀번호. 공유 환경에서는 반드시 지정 |
-| `POLL_INTERVAL` | `1` | 대기열 상태 조회 간격(초) |
-| `QUEUE_TIMEOUT` | `600` | 입장까지 기다리는 최대 시간(초) |
+| `USER_PREFIX` | `smoke`·`load`는 `lt_user_`, 나머지는 위 계정 표 | 지정하면 접두사 + 사용자 번호. `prepare`와 `burst`는 같은 값 사용 |
+| `LOADTEST_PASSWORD` | 스크립트 기본값 | 테스트 전용 계정에 다른 비밀번호를 사용할 때만 지정 |
+| `POLL_INTERVAL` | `1` (`burst`는 `3`) | 대기열 상태 조회 간격(초) |
+| `QUEUE_TIMEOUT` | `600` (`burst`는 `2400`) | 입장까지 기다리는 최대 시간(초) |
 | `SLOT_PICK` | `random` | `random`: 시간대 분산 / `first`: 첫 시간대에 몰아 마감 경쟁 유도 |
 | `CLEANUP` | `true` | 확정한 예약을 바로 취소 |
 | `THINK_TIME` | `1` | 반복 사이 쉬는 시간(초). 실패한 반복 뒤에도 쉼 |

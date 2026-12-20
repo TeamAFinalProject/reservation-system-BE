@@ -24,7 +24,9 @@ import { textSummary } from 'https://jslib.k6.io/k6-summary/0.0.2/index.js';
 
 const BASE_URL = trimSlash(__ENV.BASE_URL || 'http://localhost:8080'); // 인증·슬롯·예약 API
 const QUEUE_URL = trimSlash(__ENV.QUEUE_URL || BASE_URL);              // 대기열 API (ALB에서는 BASE_URL과 같음)
-const PROFILE = __ENV.PROFILE || 'smoke';                              // smoke | load
+const PROFILE = __ENV.PROFILE || 'smoke';                              // smoke | load | prepare | burst
+const burst = PROFILE === 'burst';
+const prepare = PROFILE === 'prepare';
 const VUS = toInt(__ENV.VUS, 50);
 const RAMP_UP = __ENV.RAMP_UP || '1m';
 const DURATION = __ENV.DURATION || '5m';
@@ -33,8 +35,8 @@ const LABEL = __ENV.LABEL || 'run';                                    // 결과
 
 const USER_PREFIX = __ENV.USER_PREFIX || 'lt_user_';                   // 아이디 = USER_PREFIX + VU 번호
 const PASSWORD = __ENV.LOADTEST_PASSWORD || 'loadtest-password-1!';
-const POLL_INTERVAL = toFloat(__ENV.POLL_INTERVAL, 1);                 // 상태 조회 간격(초)
-const QUEUE_TIMEOUT = toFloat(__ENV.QUEUE_TIMEOUT, 600);               // 입장 대기 최대 시간(초)
+const POLL_INTERVAL = toFloat(__ENV.POLL_INTERVAL, burst ? 3 : 1);
+const QUEUE_TIMEOUT = toFloat(__ENV.QUEUE_TIMEOUT, burst ? 2400 : 600);
 const SLOT_PICK = __ENV.SLOT_PICK || 'random';                         // random | first (first는 한 시간대에 몰아서 마감 경쟁 유도)
 const CLEANUP = (__ENV.CLEANUP || 'true') === 'true';                  // 확정한 예약을 바로 취소해 다음 반복에서 다시 예약
 const THINK_TIME = toFloat(__ENV.THINK_TIME, 1);                       // 반복 사이 쉬는 시간(초)
@@ -56,7 +58,46 @@ const confirmUnknown = new Counter('confirm_unknown');    // 예약 확정 결�
 // 시나리오
 // ---------------------------------------------------------------------------
 
+// 같은 VUS로 prepare → burst 순서로 실행한다. prepare만 회원가입을 요청한다.
+// k6 run -e PROFILE=prepare -e VUS=5000 loadtest/reservation-flow.js
+// k6 run -e PROFILE=burst -e VUS=5000 loadtest/reservation-flow.js
+// USER_PREFIX 지정 시 두 실행 모두 동일하게 지정. 생략 시 기존 AWS 테스트 계정부터 재사용.
+const loginRate = Number(__ENV.LOGIN_RATE ?? 5); // 초당 로그인 시작 수
+const buffer = Number(__ENV.LOGIN_BUFFER ?? 30); // 마지막 로그인 완료 여유(초)
+const stayMin = Number(__ENV.STAY_MIN ?? 5);
+const stayMax = Number(__ENV.STAY_MAX ?? 15);
+const entryDelay = Math.ceil(VUS / loginRate) + buffer;
+if (burst || prepare) {
+    if (!Number.isSafeInteger(Number(__ENV.VUS ?? 50)) || VUS < 1 || VUS !== Number(__ENV.VUS ?? 50)) {
+        throw new Error('VUS는 양의 정수여야 합니다.');
+    }
+    if (burst && (![loginRate, buffer, stayMin, stayMax, POLL_INTERVAL, QUEUE_TIMEOUT].every(Number.isFinite)
+        || loginRate <= 0 || buffer < 0 || entryDelay >= 1800 || stayMin < 0 || stayMax < stayMin
+        || POLL_INTERVAL <= 0 || QUEUE_TIMEOUT <= 0)) {
+        throw new Error('로그인 준비 시간(30분 미만), 체류 시간 및 폴링 설정을 확인하세요.');
+    }
+}
+
+function account(id) {
+    if (__ENV.USER_PREFIX) return USER_PREFIX + id;
+    if (id <= 200) return 'lt_aws_load200_01_' + id;
+    if (id <= 300) return 'lt_aws_load100_01_' + (id - 200);
+    if (id <= 350) return 'lt_aws_load50_01_' + (id - 300);
+    if (id === 351) return 'lt_aws_smoke01_1';
+    return 'lt_aws_burst_' + (id - 351);
+}
+
+const entryAttempts = burst ? new Counter('entry_attempts') : null;
+const entryLag = burst ? new Trend('entry_lag_ms', true) : null;
+const prepared = prepare ? new Counter('accounts_ready') : null;
 const scenarios = {
+    prepare: {
+        executor: 'shared-iterations', vus: Math.min(4, VUS), iterations: VUS, maxDuration: '2h',
+    },
+    burst: {
+        executor: 'per-vu-iterations', vus: VUS, iterations: 1,
+        maxDuration: Math.ceil(entryDelay + QUEUE_TIMEOUT + stayMax + 600) + 's',
+    },
     smoke: {
         executor: 'per-vu-iterations',
         vus: 1,
@@ -82,7 +123,14 @@ if (!scenarios[PROFILE]) {
 export const options = {
     scenarios: { [PROFILE]: scenarios[PROFILE] },
     // 기준값은 참고용. 분리 전후 비교는 summary의 실제 수치로 한다.
-    thresholds: {
+    thresholds: prepare ? { accounts_ready: ['count==' + VUS], checks: ['rate==1'] } : {
+        ...(burst ? {
+            entry_attempts: ['count==' + VUS],
+            entry_lag_ms: ['p(95)<=5000'],
+            checks: ['rate==1'],
+            'http_req_duration{phase:queue_flow}': ['max>=0'],
+            'http_req_failed{phase:queue_flow}': ['rate<0.01'],
+        } : {}),
         http_req_failed: ['rate<0.01'],
         'http_req_duration{name:queue_status}': ['p(95)<500'],
         'http_req_duration{name:reservation_confirm}': ['p(95)<1000'],
@@ -97,7 +145,7 @@ export const options = {
     summaryTrendStats: ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
     // k6는 기본적으로 반복이 끝날 때마다 쿠키를 지운다. 그러면 2번째 반복부터 세션 쿠키 없이
     // 요청해 403(CSRF)이 난다. 실제 사용자처럼 로그인 세션을 유지하려고 쿠키를 지우지 않는다.
-    noCookiesReset: true,
+    noCookiesReset: !prepare,
 };
 
 // 409는 시나리오상 정상적으로 나올 수 있는 응답(중복 가입, 시간대 마감)이라 실패율에서 뺀다.
@@ -107,7 +155,7 @@ const OK_OR_CONFLICT = http.expectedStatuses({ min: 200, max: 299 }, 409);
 // VU별 상태 (k6는 VU마다 모듈을 따로 실행하므로 전역 변수가 VU 단위로 유지됨)
 // ---------------------------------------------------------------------------
 
-let loggedIn = false;
+let sessionCreated = false;
 let csrf = null; // { headerName, token }
 let loggedFailures = 0;
 let flowRecorded = false; // 현재 반복의 flow_success를 이미 기록했는지
@@ -117,19 +165,64 @@ const SOLD_OUT = 'SOLD_OUT';
 const UNKNOWN = 'UNKNOWN'; // 예약 확정 결과 불명
 
 export default function () {
+    if (prepare) {
+        const username = account(exec.scenario.iterationInTest + 1);
+        const res = signupMember(JSON.stringify({ username, password: PASSWORD }));
+        if (res.status === 201 || (res.status === 409 && errorCode(res) === 'MEMBER_409_1')) {
+            prepared.add(1);
+        } else {
+            fail('테스트 계정 준비 실패: ' + username);
+        }
+        return;
+    }
     // fail() 등 예외로 중단된 반복도 flow_success에 실패로 한 번만 기록하고,
     // 성공·실패와 관계없이 쉬었다가 다음 반복을 시작한다.
     // (쉬지 않으면 실패한 VU가 쉬지 않고 요청을 보내 서버에 비정상적인 부하가 걸림)
     // 이미 recordFlow()로 기록한 반복은 다시 기록하지 않는다(중복 집계 방지).
     flowRecorded = false;
     try {
+        if (burst) {
+            const id = exec.vu.idInTest;
+            const start = exec.scenario.startTime;
+            const target = start + entryDelay * 1000;
+            exec.vu.metrics.tags.phase = 'login';
+            sleep(Math.max(0, (start - Date.now()) / 1000 + (id - 1) / loginRate));
+            login();
+            // 준비가 늦은 VU는 뒤늦게 진입시켜 동시 진입 측정을 왜곡하지 않는다.
+            if (Date.now() >= target) fail('로그인 준비 시간 초과: ' + account(id));
+            sleep((target - Date.now()) / 1000);
+            exec.vu.metrics.tags.phase = 'queue_flow';
+            entryLag.add(Date.now() - target);
+            entryAttempts.add(1);
+        }
         runFlow();
     } finally {
         if (!flowRecorded) {
             recordFlow(false);
         }
-        sleep(THINK_TIME);
+        if (burst && sessionCreated) {
+            exec.vu.metrics.tags.phase = 'cleanup';
+            // 로그인 직후 토큰 조회만 실패해도 서버에는 인증 세션이 남는다.
+            try {
+                if (!csrf) refreshCsrf();
+                if (pendingCancelId !== null) cancelReservation(pendingCancelId, true);
+            } finally {
+                logout();
+            }
+        }
+        if (!burst) sleep(THINK_TIME);
     }
+}
+
+function logout() {
+    if (!csrf) {
+        console.error(`[VU ${__VU}] CSRF 토큰 복구 실패로 로그아웃 불가: ${usernameForVu()}`);
+        return;
+    }
+    const res = http.post(BASE_URL + '/api/auth/logout', null, {
+        headers: csrfHeader(), tags: { name: 'auth_logout' },
+    });
+    expectStatus(res, [204], 'auth_logout');
 }
 
 function recordFlow(ok) {
@@ -138,8 +231,10 @@ function recordFlow(ok) {
 }
 
 function runFlow() {
-    if (!loggedIn) {
+    if (!sessionCreated) {
         login();
+    } else if (!csrf) {
+        refreshCsrf();
     }
 
     // 이전 반복에서 취소하지 못한 예약이 있으면 먼저 정리한다.
@@ -179,6 +274,7 @@ function runFlow() {
         return;
     }
 
+    if (burst) sleep(stayMin + Math.random() * (stayMax - stayMin));
     const reservationId = confirmReservation(token, slotId);
     if (reservationId === UNKNOWN) {
         // 응답을 받지 못했지만 서버에서는 예약이 커밋됐을 수 있다.
@@ -189,7 +285,7 @@ function runFlow() {
         leaveQueue(browserId);
         exec.test.abort(
             `[VU ${__VU}] 예약 확정 결과 불명. 서버에 예약이 남았을 수 있어 실행을 중단합니다. ` +
-            `${USER_PREFIX}${__VU} 계정의 예약을 확인·정리한 뒤 다시 실행하세요.`,
+            `${usernameForVu()} 계정의 예약을 확인·정리한 뒤 다시 실행하세요.`,
         );
         return;
     }
@@ -211,10 +307,7 @@ function runFlow() {
 // 단계별 요청
 // ---------------------------------------------------------------------------
 
-function login() {
-    const username = `${USER_PREFIX}${__VU}`;
-    const body = JSON.stringify({ username, password: PASSWORD });
-
+function signupMember(body) {
     refreshCsrf();
     const signup = http.post(`${BASE_URL}/api/members`, body, {
         headers: jsonHeaders(),
@@ -222,6 +315,17 @@ function login() {
         responseCallback: OK_OR_CONFLICT, // 이미 가입된 아이디(MEMBER_409_1)면 그대로 로그인
     });
     expectStatus(signup, [201, 409], 'member_signup');
+    return signup;
+}
+
+function usernameForVu() {
+    return burst ? account(exec.vu.idInTest) : USER_PREFIX + __VU;
+}
+
+function login() {
+    const username = usernameForVu();
+    const body = JSON.stringify({ username, password: PASSWORD });
+    if (!burst) signupMember(body);
 
     refreshCsrf();
     const res = http.post(`${BASE_URL}/api/auth/login`, body, {
@@ -231,8 +335,9 @@ function login() {
     if (!expectStatus(res, [200], 'auth_login')) {
         fail(`로그인 실패: ${username} → ${res.status} ${errorCode(res)}`);
     }
-    refreshCsrf(); // 로그인하면 세션이 바뀌므로 CSRF 토큰을 다시 받아야 한다.
-    loggedIn = true;
+    sessionCreated = true;
+    csrf = null; // 인증 전 토큰은 새 세션에서 재사용하지 않는다.
+    refreshCsrf();
 }
 
 // 세션 만료·교체(401) 또는 그로 인한 CSRF 토큰 불일치(403 COMMON_403)면 다음 반복에서 다시 로그인한다.
@@ -240,7 +345,8 @@ function login() {
 // 재로그인하면 login()이 CSRF 토큰도 새로 받는다.
 function markSessionExpired(res) {
     if (res.status === 401 || (res.status === 403 && errorCode(res) === 'COMMON_403')) {
-        loggedIn = false;
+        csrf = null;
+        if (res.status === 401 || !burst) sessionCreated = false;
     }
 }
 
@@ -346,7 +452,7 @@ function cancelReservation(reservationId, isRetry = false) {
     if (!ok) {
         // 마지막 반복에서 실패해도 운영자가 남은 예약을 찾아 정리할 수 있게 남긴다.
         console.error(
-            `[VU ${__VU}] 예약 취소 실패: reservationId=${reservationId} account=${USER_PREFIX}${__VU} ` +
+            `[VU ${__VU}] 예약 취소 실패: reservationId=${reservationId} account=${usernameForVu()} ` +
             `status=${res.status} code=${errorCode(res) || 'none'}`,
         );
     }
@@ -367,7 +473,9 @@ function refreshCsrf() {
     if (!expectStatus(res, [200], 'auth_csrf')) {
         fail(`CSRF 토큰 조회 실패: ${res.status}`);
     }
-    csrf = res.json('data');
+    const token = res.json('data');
+    if (!token?.headerName || !token.token) fail('CSRF 응답에 헤더 이름 또는 토큰이 없습니다.');
+    csrf = token;
 }
 
 // ---------------------------------------------------------------------------
