@@ -40,7 +40,11 @@ is_current_source() {
 }
 
 describe_service() {
-  aws ecs describe-services --cluster "$cluster" --services "$service" --include TAGS
+  local limit=()
+  if [[ -n ${1:-} ]]; then
+    limit=(timeout "$1")
+  fi
+  "${limit[@]}" aws ecs describe-services --cluster "$cluster" --services "$service" --include TAGS
 }
 
 [[ "$IMAGE" == "$repository@"* && "${IMAGE#*@}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
@@ -115,12 +119,43 @@ if ! aws ecs wait services-stable --cluster "$cluster" --services "$service"; th
   fail "ECS did not stabilize. Check the deployment and service events for $revision."
 fi
 
-describe_service | jq -e --arg revision "$revision" --arg cluster "$cluster" --arg service "$service" '
-  select((.failures | length) == 0 and (.services | length) == 1) | .services[0]
-  | .clusterArn == $cluster and .serviceArn == $service and .status == "ACTIVE" and .taskDefinition == $revision and .desiredCount > 0
-    and .runningCount == .desiredCount and .pendingCount == 0
-    and any(.deployments[]; .status == "PRIMARY" and .taskDefinition == $revision
-      and .rolloutState == "COMPLETED")
-' >/dev/null || fail "The requested revision did not become the completed primary deployment."
+readonly verify_timeout=120
+readonly verify_interval=10
+deadline=$((SECONDS + verify_timeout))
 
-echo "ECS completed deployment of $revision ($IMAGE)."
+while (( SECONDS < deadline )); do
+  remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || break
+  state="$(describe_service "$remaining" | jq -er --arg revision "$revision" --arg cluster "$cluster" --arg service "$service" '
+    select((.failures | length) == 0 and (.services | length) == 1)
+    | .services[0]
+    | select(.clusterArn == $cluster and .serviceArn == $service and .status == "ACTIVE" and .desiredCount > 0)
+    | [.deployments[] | select(.status == "PRIMARY")] as $primary
+    | select(($primary | length) == 1)
+    | if .taskDefinition != $revision or $primary[0].taskDefinition != $revision then "REVISION_MISMATCH"
+      elif $primary[0].rolloutState == "COMPLETED" and (.runningCount != .desiredCount or .pendingCount != 0)
+      then "WAITING_FOR_TASKS"
+      else $primary[0].rolloutState end
+  ')" || {
+    if (( SECONDS >= deadline )); then break; fi
+    fail "Could not verify ECS service state for $revision."
+  }
+
+  case "$state" in
+    COMPLETED)
+      echo "ECS completed deployment of $revision ($IMAGE)."
+      exit 0
+      ;;
+    IN_PROGRESS|WAITING_FOR_TASKS)
+      echo "Waiting for ECS deployment of $revision ($state)."
+      ;;
+    REVISION_MISMATCH) fail "Possible rollback: $revision is no longer primary." ;;
+    *) fail "ECS deployment of $revision returned rollout state: $state." ;;
+  esac
+
+  remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || break
+  sleep "$((remaining < verify_interval ? remaining : verify_interval))"
+done
+
+fail "ECS deployment verification timed out after ${verify_timeout}s for $revision."

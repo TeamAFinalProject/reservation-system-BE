@@ -35,6 +35,17 @@ if tool == "gh":
 elif args[:2] == ["ecs", "describe-services"]:
     assert arg("--cluster") == cluster and arg("--services") == service
     active = revision + ("2" if (root / "updated").exists() else "1")
+    state = "COMPLETED"
+    pending = 0
+    if (root / "updated").exists():
+        if mode == "rollback":
+            active = revision + "1"
+        elif mode == "failed":
+            state = "FAILED"
+        elif mode == "timeout" or (mode == "delayed" and not (root / "retried").exists()):
+            state = "IN_PROGRESS"
+        elif mode == "pending" and not (root / "retried").exists():
+            pending = 1
     if mode == "race" and (root / "registered").exists():
         active = revision + "3"
     if mode == "wrong_family":
@@ -42,10 +53,10 @@ elif args[:2] == ["ecs", "describe-services"]:
     print(json.dumps({"services": [{
         "clusterArn": cluster, "serviceArn": service if mode != "wrong_service" else service + "-other",
         "status": "ACTIVE", "deploymentController": {"type": "ECS"},
-        "desiredCount": 1, "runningCount": 1, "pendingCount": 0, "taskDefinition": active,
+        "desiredCount": 1, "runningCount": 1, "pendingCount": pending, "taskDefinition": active,
         "tags": [{"key": "DeploymentOwner", "value": "manual" if mode == "owner" else "github-actions"}],
         "deployments": [{"status": "PRIMARY", "taskDefinition": active,
-                         "rolloutState": "FAILED" if mode == "rollback" else "COMPLETED"}],
+                         "rolloutState": state}],
     }], "failures": []}))
 elif args[:2] == ["ecs", "describe-task-definition"]:
     assert arg("--task-definition") == revision + "1"
@@ -117,6 +128,11 @@ class DeploymentTest(unittest.TestCase):
                 env.pop("ECS_DEPLOY_TARGET", None)
             else:
                 env["ECS_DEPLOY_TARGET"] = target
+            # Advance Bash's clock without waiting for real polling intervals.
+            env["BASH_ENV"] = str(root / "clock.sh")
+            (root / "clock.sh").write_text(
+                'sleep() { touch "$MOCK_DIR/retried"; SECONDS=$((SECONDS + $1)); }\n'
+            )
             result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
             calls = (root / "calls").read_text() if (root / "calls").exists() else ""
             return result, calls
@@ -162,13 +178,27 @@ class DeploymentTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("update-service", calls)
 
+    def test_delayed_completion(self):
+        for mode in ("delayed", "pending"):
+            with self.subTest(mode=mode):
+                result, calls = self.run_deploy(mode)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertEqual(calls.split("aws ecs wait")[-1].count("describe-services"), 2)
+
+    def test_verification_timeout(self):
+        result, calls = self.run_deploy("timeout")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("timed out", result.stdout)
+        self.assertNotIn("completed deployment", result.stdout)
+
     def test_failed_deployment_does_not_report_success(self):
-        for mode in ("update_failure", "unstable", "rollback"):
+        for mode in ("update_failure", "unstable", "failed", "rollback"):
             with self.subTest(mode=mode):
                 result, calls = self.run_deploy(mode)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("update-service", calls)
                 self.assertNotIn("completed deployment", result.stdout)
+                self.assertNotIn("Waiting for ECS", result.stdout)
 
 
 if __name__ == "__main__":
